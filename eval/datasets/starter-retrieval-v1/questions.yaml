@@ -42,3 +42,10 @@ questions:
 - {id: i06, type: identifier, doc: hse_procedures, answer: "IR-7", q: "IR-7 form"}
 - {id: i07, type: identifier, doc: survey_navigation, answer: "SK-07", q: "skip code SK-07"}
 - {id: i08, type: identifier, doc: survey_navigation, answer: "EGM2008", q: "EGM2008"}
+- {id: l01, type: paraphrase, doc: crew_operations_handbook, answer: "more than 3 percent of the live channels", q: "At what point does shooting stop because too many receivers are bad?"}
+- {id: l02, type: keyword, doc: crew_operations_handbook, answer: "4,200 vibrator points per day", q: "What is the daily production target in vibrator points?"}
+- {id: l03, type: paraphrase, doc: crew_operations_handbook, answer: "once the observer has confirmed", q: "When are the pickup guys allowed to start recovering a line?"}
+- {id: l04, type: keyword, doc: crew_operations_handbook, answer: "28 days on and 14 days off", q: "What is the rotation for national staff?"}
+- {id: l05, type: paraphrase, doc: crew_operations_handbook, answer: "away for more than 60 days", q: "Do I need to redo the safety induction after a long break at home?"}
+- {id: l06, type: paraphrase, doc: crew_operations_handbook, answer: "within 90 minutes in daylight", q: "How fast can an injured person be flown out of camp?"}
+- {id: l07, type: keyword, doc: crew_operations_handbook, answer: "oily waste is returned to the supplier", q: "What happens to oily waste?"}

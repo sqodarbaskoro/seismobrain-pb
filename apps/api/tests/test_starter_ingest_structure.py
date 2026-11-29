@@ -113,3 +113,40 @@ def test_docx_table_is_indexed_as_table_chunks_with_ref_and_section(
     prose = container.search_index.query(text="main hydraulic circuit")
     assert prose[0].metadata["section_path"] == "Hydraulic Pump"
     assert prose[0].metadata["chunk_type"] == "text"
+
+
+def test_documents_chunked_by_an_older_chunker_are_reindexed_keeping_metadata(
+    container: AppContainer,
+) -> None:
+    import dataclasses
+
+    from seismobrain_api.starter_ingest import enqueue_stale_reindex
+    from seismobrain_core.chunking import CHUNKER_VERSION
+
+    key = "collections/col1/documents/d1/pump.docx"
+    container.object_store.put(key, _docx())
+    container.job_queue.enqueue(
+        INGEST_JOB_NAME,
+        {"document_id": "d1", "collection_id": "col1", "object_key": key, "filename": "pump.docx"},
+    )
+    container.job_queue.run_pending(timeout_seconds=5)
+    container.collection_access.retag_document("d1", ["hydraulics"])
+    assert enqueue_stale_reindex(container) == 0
+
+    # Simulate an index written by an older release: chunks without a version.
+    old = [
+        dataclasses.replace(
+            h, metadata={k: v for k, v in h.metadata.items() if k != "chunker_version"}
+        )
+        for h in container.search_index.hits
+    ]
+    container.search_index.replace_document("d1", old)
+
+    assert enqueue_stale_reindex(container) == 1
+    container.job_queue.run_pending(timeout_seconds=5)
+    assert {h.metadata["chunker_version"] for h in container.search_index.hits} == {
+        CHUNKER_VERSION
+    }
+    doc = container.collection_access.get_document("d1")
+    assert doc is not None and doc["tag"] == "hydraulics"
+    assert enqueue_stale_reindex(container) == 0

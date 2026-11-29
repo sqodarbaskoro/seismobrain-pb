@@ -42,6 +42,9 @@ from seismobrain_api.chat_doc_qa import FINAL_TOP_K, RERANK_POOL
 from seismobrain_api.document_text import extract_structured_document
 from seismobrain_api.search_index import IndexedHit, InMemorySearchIndex
 from seismobrain_api.starter_ingest import build_hits
+from seismobrain_core.chunking import DEFAULT_CHILD_MAX_TOKENS
+from seismobrain_core.context_builder import EvidenceItem, build_context
+from seismobrain_core.doc_qa import DEFAULT_MAX_CONTEXT_TOKENS
 from seismobrain_models.backends import ModelBackend, order_by_scores
 from seismobrain_models.config import ModelsSettings, build_backend
 
@@ -65,7 +68,10 @@ def load_dataset(root: Path) -> tuple[list[tuple[str, bytes]], list[Question]]:
 
 
 def build_index(
-    corpus: list[tuple[str, bytes]], embedder: ModelBackend | None
+    corpus: list[tuple[str, bytes]],
+    embedder: ModelBackend | None,
+    *,
+    child_max_tokens: int = DEFAULT_CHILD_MAX_TOKENS,
 ) -> InMemorySearchIndex:
     index = InMemorySearchIndex(embedder=embedder)
     for filename, data in corpus:
@@ -76,6 +82,7 @@ def build_index(
             title=stem,
             document=extract_structured_document(filename, data),
             pages=[],
+            child_max_tokens=child_max_tokens,
         )
         index.replace_document(stem, hits)
     return index
@@ -124,10 +131,57 @@ def run_config(
     }
 
 
+def run_context_sweep(
+    corpus: list[tuple[str, bytes]],
+    questions: list[Question],
+    backend: ModelBackend,
+    sizes: list[int],
+    *,
+    max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
+) -> dict[int, dict[str, float]]:
+    """Hybrid + rerank at each child chunk size, scored on what the LLM would see:
+    the reranked top FINAL_TOP_K packed into the context budget, as in chat."""
+    out: dict[int, dict[str, float]] = {}
+    for size in sizes:
+        index = build_index(corpus, embedder=backend, child_max_tokens=size)
+        in_context = 0
+        top1 = 0
+        context_words: list[int] = []
+        for question in questions:
+            pool = index.query(text=question.q, collection_ids=["bench"])[:RERANK_POOL]
+            order = order_by_scores(backend.rerank_scores(question.q, [h.text for h in pool]))
+            top = [pool[i] for i in order][:FINAL_TOP_K]
+            items = [
+                EvidenceItem(chunk_id=str(i), text=h.text, relevance=1.0 - i / len(top))
+                for i, h in enumerate(top)
+            ]
+            built = build_context(items, max_tokens=max_context_tokens)
+            sent = [top[int(item.chunk_id)] for _, item in built.blocks]
+            context_words.append(built.token_count)
+            in_context += any(_is_answer(hit, question) for hit in sent)
+            top1 += bool(top) and _is_answer(top[0], question)
+        words = [len(h.text.split()) for h in index.hits]
+        n = len(questions)
+        out[size] = {
+            "chunks": float(len(index.hits)),
+            "mean_chunk_words": statistics.mean(words),
+            "max_chunk_words": float(max(words)),
+            "recall@1": top1 / n,
+            "in_context_recall": in_context / n,
+            "mean_context_words": statistics.mean(context_words),
+        }
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare Starter retrieval configurations.")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--json", type=Path, help="also write results to this file")
+    parser.add_argument(
+        "--chunk-sizes",
+        default="",
+        help="comma-separated child chunk sizes (words) to sweep, e.g. 50,100,150",
+    )
     args = parser.parse_args(argv)
 
     corpus, questions = load_dataset(args.dataset)
@@ -163,8 +217,27 @@ def main(argv: list[str] | None = None) -> int:
         print(row)
     for name, result in configs.items():
         print(f"misses@5 {name}: {', '.join(result['misses_at_5']) or '-'}")
+    report: dict[str, Any] = dict(configs)
+    if args.chunk_sizes:
+        sizes = [int(x) for x in args.chunk_sizes.split(",") if x.strip()]
+        sweep = run_context_sweep(corpus, questions, backend, sizes)
+        report["chunk_size_sweep"] = sweep
+        print(
+            "\nhybrid+rerank by child chunk size "
+            f"(context budget {DEFAULT_MAX_CONTEXT_TOKENS} words)"
+        )
+        print(
+            f"{'size':>6}{'chunks':>8}{'mean w':>8}{'max w':>7}"
+            f"{'R@1':>7}{'in ctx':>8}{'ctx words':>11}"
+        )
+        for size, r in sweep.items():
+            print(
+                f"{size:>6}{r['chunks']:>8.0f}{r['mean_chunk_words']:>8.0f}"
+                f"{r['max_chunk_words']:>7.0f}{r['recall@1']:>7.2f}"
+                f"{r['in_context_recall']:>8.2f}{r['mean_context_words']:>11.0f}"
+            )
     if args.json:
-        args.json.write_text(json.dumps(configs, indent=2), encoding="utf-8")
+        args.json.write_text(json.dumps(report, indent=2), encoding="utf-8")
     return 0
 
 

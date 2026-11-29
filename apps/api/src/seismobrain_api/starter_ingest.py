@@ -22,7 +22,11 @@ from typing import TYPE_CHECKING
 
 from seismobrain_api.document_text import ExtractedDocument, extract_structured_document
 from seismobrain_api.search_index import IndexedHit
-from seismobrain_core.chunking import chunk_document
+from seismobrain_core.chunking import (
+    CHUNKER_VERSION,
+    DEFAULT_CHILD_MAX_TOKENS,
+    chunk_document,
+)
 from seismobrain_core.job_execution import ingestion_publication, ingestion_stage
 from seismobrain_ingest.jobs import INGEST_JOB_NAME
 from seismobrain_ingest.page_mapping import PageText, map_chunk_to_page
@@ -40,6 +44,7 @@ def build_hits(
     title: str,
     document: ExtractedDocument,
     pages: list[PageText],
+    child_max_tokens: int = DEFAULT_CHILD_MAX_TOKENS,
 ) -> list[IndexedHit]:
     """Chunk a parsed document into index entries (contextual header + chunk text)."""
     # The header names the document by its file stem (what users see in citations)
@@ -54,6 +59,7 @@ def build_hits(
             for p in document.sections
         ],
         document_title=header_title,
+        child_max_tokens=child_max_tokens,
     )
     hits: list[IndexedHit] = []
     for index, child in enumerate(chunk_result.children):
@@ -74,6 +80,7 @@ def build_hits(
             "chunk_type": child.chunk_type,
             "extraction_method": "digital",
             "evidence_label": f"E{index + 1}",
+            "chunker_version": child.chunker_version,
         }
         if child.section_id in table_refs:
             metadata["table_ref"] = table_refs[child.section_id]
@@ -119,18 +126,51 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
 
         with ingestion_stage("INDEXED") as counts:
             with ingestion_publication():
-                container.collection_access.add_document(
-                    document_id=document_id,
-                    collection_id=collection_id,
-                    title=title,
-                    doc_type=filename.rsplit(".", 1)[-1].lower() if "." in filename else "txt",
-                    source_path=filename,
-                    object_key=object_key,
-                )
+                # A reindex re-chunks an existing document: re-creating its record
+                # would reset tags and corrected metadata to upload defaults.
+                if not payload.get("reindex"):
+                    container.collection_access.add_document(
+                        document_id=document_id,
+                        collection_id=collection_id,
+                        title=title,
+                        doc_type=(
+                            filename.rsplit(".", 1)[-1].lower() if "." in filename else "txt"
+                        ),
+                        source_path=filename,
+                        object_key=object_key,
+                    )
                 container.search_index.replace_document(document_id, hits)
             counts["chunks"] = len(hits)
 
     return handle
+
+
+def enqueue_stale_reindex(container: AppContainer) -> int:
+    """Re-ingest documents whose chunks were cut by an older chunker version (or
+    before versions were recorded), so a chunking change reaches existing documents
+    without anyone re-uploading them. Ingest is idempotent per document."""
+    stale = container.search_index.documents_not_matching("chunker_version", CHUNKER_VERSION)
+    queued = 0
+    for document_id in sorted(stale):
+        doc = container.collection_access.get_document(document_id)
+        if not doc or doc.get("deleted") or not doc.get("object_key"):
+            continue
+        container.job_queue.enqueue(
+            INGEST_JOB_NAME,
+            {
+                "document_id": document_id,
+                "collection_id": str(doc["collection_id"]),
+                "object_key": str(doc["object_key"]),
+                "filename": str(doc.get("source_path") or doc.get("title") or document_id),
+                "reindex": True,
+            },
+        )
+        queued += 1
+    if queued:
+        logging.getLogger(__name__).info(
+            "Queued %d documents for re-chunking (%s)", queued, CHUNKER_VERSION
+        )
+    return queued
 
 
 def register_starter_ingest(container: AppContainer) -> None:

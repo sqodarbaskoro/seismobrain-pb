@@ -39,7 +39,11 @@ from seismobrain_api.spa import default_spa_dist, mount_spa
 from seismobrain_api.sqlite_admin_catalog import SqliteAdminCatalog
 from seismobrain_api.sqlite_conversations import SqliteConversationStore
 from seismobrain_api.starter_bind import warn_if_starter_exposed
-from seismobrain_api.starter_ingest import register_starter_ingest, start_ingest_worker
+from seismobrain_api.starter_ingest import (
+    enqueue_stale_reindex,
+    register_starter_ingest,
+    start_ingest_worker,
+)
 from seismobrain_models.backends import ModelBackend, ResilientBackend
 from seismobrain_models.config import ModelsSettings, build_backend
 
@@ -104,6 +108,7 @@ def build_starter_app(
     )
     register_starter_ingest(container)
     _wire_model_warm_up(model_backend, container.search_index)
+    enqueue_stale_reindex(container)
     start_ingest_worker(container.job_queue)
     app = create_app(container)
     mount_spa(app, spa_dir if spa_dir is not None else default_spa_dist())

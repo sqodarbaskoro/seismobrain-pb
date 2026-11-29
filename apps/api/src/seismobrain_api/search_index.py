@@ -368,6 +368,12 @@ class InMemorySearchIndex:
 
     # --- reads -------------------------------------------------------------------------
 
+    def documents_not_matching(self, key: str, value: object) -> set[str]:
+        """Documents with at least one chunk whose metadata[key] != value."""
+        with self._lock:
+            self._reload_if_changed()
+            return {h.document_id for h in self.hits if h.metadata.get(key) != value}
+
     def _bm25_counts(self) -> list[Counter[str]]:
         if self._counts is None:
             self._counts = [_bm25_counts(hit) for hit in self.hits]

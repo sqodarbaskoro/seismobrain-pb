@@ -21,6 +21,9 @@ from dataclasses import dataclass, field
 # budget as well as row count, and the contextual header omits an unknown revision.
 CHUNKER_VERSION = "chunker-v2"
 
+# Child chunk budget in whitespace words (the unit `whitespace_token_count` counts).
+DEFAULT_CHILD_MAX_TOKENS = 50
+
 TokenCounter = Callable[[str], int]
 
 
@@ -187,7 +190,7 @@ def chunk_document(
     *,
     document_title: str,
     revision: str | None = None,
-    child_max_tokens: int = 50,
+    child_max_tokens: int = DEFAULT_CHILD_MAX_TOKENS,
     parent_max_tokens: int = 200,
     table_row_group_size: int = 15,
     table_max_tokens: int = 300,
