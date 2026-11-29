@@ -19,10 +19,16 @@ from dataclasses import dataclass, field
 
 # v2: chunks carry parser-native page ranges, table chunks are grouped by token
 # budget as well as row count, and the contextual header omits an unknown revision.
-CHUNKER_VERSION = "chunker-v2"
+# v3: child chunks up to 100 words (was 50).
+CHUNKER_VERSION = "chunker-v3"
 
 # Child chunk budget in whitespace words (the unit `whitespace_token_count` counts).
-DEFAULT_CHILD_MAX_TOKENS = 50
+# 100 measured best on eval/results/starter-retrieval-v1.md (chunk-size sweep):
+# retrieval accuracy is flat from 50 to 300 words, but at 100 the 20 reranked chunks
+# fill the 2,000-word context budget with twice the surrounding text of 50-word
+# chunks, while larger sizes overflow the budget and drop top-ranked evidence.
+# Stays well inside the 512-token input limit of the embedding and rerank models.
+DEFAULT_CHILD_MAX_TOKENS = 100
 
 TokenCounter = Callable[[str], int]
 

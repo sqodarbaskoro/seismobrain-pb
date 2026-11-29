@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `GET /ready` reports `retrieval: hybrid | keyword_only`; the admin effective-config shows model status.
 
 ### Changed
+- Child chunks are now up to 100 words (was 50), chosen from a chunk-size sweep on SQuAD (`eval/results/starter-retrieval-v1.md`): retrieval accuracy is unchanged, the 20 chunks sent to the model carry twice the context and still fit the 2,000-word budget, and there are 2.3x fewer chunks to embed. `chunker-v3`.
+- Documents chunked by an older chunker version are re-ingested automatically at Starter startup from their stored files, keeping tags and corrected metadata (a plain re-ingest used to reset them).
 - If the models cannot load (no network on first start, air-gapped without the files), ingestion and chat keep working with keyword-only retrieval and lexical rerank, and the load is retried in the background. `AIR_GAPPED=true` loads models from the local cache only.
 - The Starter search index no longer re-reads the whole SQLite table on every query; it reloads only when another writer changed it, and caches BM25 token counts.
 - DOCX, PPTX, XLSX and ODT are parsed with the standard library into headings, paragraphs, captions and tables instead of one flattened paragraph per file. DOCX headings are detected by style name (localised style ids work) and pages come from Word's rendered page breaks when present. PPTX follows presentation order and includes speaker notes. XLSX sheets become tables. Malformed XML falls back to flat text; DTDs and oversized parts are refused.
