@@ -13,6 +13,8 @@ dependencies = [
   "seismobrain-worker",
   "seismobrain-models",
   "seismobrain-eval",
+  "certifi>=2026.10.18",
+  "dnspython>=2.9.2",
 ]
 
 [dependency-groups]
