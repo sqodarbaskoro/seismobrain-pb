@@ -133,7 +133,8 @@ def test_vectors_persist_and_other_models_are_ignored(tmp_path: Path) -> None:
 
     other = InMemorySearchIndex(db_path=db, embedder=ConceptEmbedder(name="fake:other"))
     # Vectors from another model are not compared against this model's queries.
-    assert other._dense_arm("how hard can it push", [0]) == []  # noqa: SLF001
+    prepared = other._prepare_query("how hard can it push")  # noqa: SLF001
+    assert other._dense_arm(prepared, [0]) == []  # noqa: SLF001
 
 
 def test_backfill_embeds_chunks_indexed_without_vectors(tmp_path: Path) -> None:
@@ -178,3 +179,65 @@ def test_collection_move_keeps_vectors(tmp_path: Path) -> None:
     reopened = InMemorySearchIndex(db_path=db, embedder=ConceptEmbedder())
     hits = reopened.query(text="how hard can it push", collection_ids=["c2"])
     assert hits and hits[0].document_id == "d1"
+
+
+def test_write_racing_another_process_marks_memory_stale(tmp_path: Path) -> None:
+    db = tmp_path / "search_index.db"
+    mine = InMemorySearchIndex(db_path=db)
+    other = InMemorySearchIndex(db_path=db)
+    mine.query(text="anything")
+    # The other process commits between this instance's reload and its own write.
+    other.replace_document("y", [_hit("y", _BATTERY)])
+    mine._reload_if_changed = lambda: None  # type: ignore[method-assign]  # noqa: SLF001
+    mine.replace_document("x", [_hit("x", _PUMP)])
+    del mine._reload_if_changed  # noqa: SLF001
+    # Its counter did not land on "mine + 1", so the copy is stale and reloads.
+    assert {h.document_id for h in mine.query(text="battery pump")} == {"x", "y"}
+
+
+def test_similarity_is_withheld_until_every_in_scope_chunk_has_a_vector() -> None:
+    idx = InMemorySearchIndex()
+    idx.replace_document("d1", [_hit("d1", _PUMP)])
+    idx.embedder = ConceptEmbedder()
+    idx.replace_document("d2", [_hit("d2", _BATTERY)])
+    # d1 has no vector yet: a low score here could hide the chunk with the answer.
+    assert idx.top_dense_similarity("how hard can it push") is None
+    assert idx.backfill_vectors() == 1
+    assert idx.top_dense_similarity("how hard can it push") is not None
+
+
+def test_queries_do_not_wait_for_a_loading_model() -> None:
+    import threading
+    import time
+
+    from seismobrain_models.backends import FastEmbedBackend, ResilientBackend
+
+    release = threading.Event()
+
+    class SlowPrimary(FastEmbedBackend):
+        def warm_up(self) -> None:
+            release.wait(10)
+
+        def embed_passages(self, texts):  # type: ignore[no-untyped-def]
+            return [[1.0, 0.0] for _ in texts]
+
+        def embed_query(self, text: str) -> list[float]:
+            return [1.0, 0.0]
+
+    backend = ResilientBackend(primary=SlowPrimary())
+    idx = InMemorySearchIndex(embedder=backend)
+    idx.hits.append(_hit("d1", _PUMP))
+    idx._vectors.append(None)  # noqa: SLF001
+    idx._rowids.append(None)  # noqa: SLF001
+    loader = threading.Thread(target=backend.warm_up)
+    loader.start()
+    try:
+        started = time.monotonic()
+        hits = idx.query(text="pump pressure")
+        assert time.monotonic() - started < 2.0  # keyword-only, not blocked on the load
+        assert hits[0].document_id == "d1"
+        assert idx.top_dense_similarity("pump pressure") is None
+    finally:
+        release.set()
+        loader.join()
+    assert backend.ready_nowait()

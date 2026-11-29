@@ -149,3 +149,16 @@ def test_gate_threshold_is_known_for_default_model_and_only_while_serving() -> N
 def test_rerank_gate_threshold_follows_the_rerank_model() -> None:
     assert FastEmbedBackend().answerability_min_rerank_score == -5.0
     assert FastEmbedBackend(rerank_model="other/xenc").answerability_min_rerank_score is None
+
+
+def test_models_service_honours_air_gapped_and_data_dir(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from seismobrain_models.app import create_models_app
+
+    monkeypatch.setenv("AIR_GAPPED", "true")
+    monkeypatch.setenv("SB_DATA_DIR", str(tmp_path))
+    backend = create_models_app().state.backend
+    assert isinstance(backend, ResilientBackend)
+    assert backend.primary.offline is True
+    assert backend.primary.cache_dir == tmp_path / "models"

@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from seismobrain_core.answerability import (
     EvidenceSnippet,
@@ -87,6 +87,10 @@ class DocQaResult:
     support: SupportLabelRecord | None
     refusal: Refusal | None
     answer_text: str | None
+    # E-label -> exact evidence text given to the model (empty when no generation ran).
+    # Evidence snapshots and audit records use this, so a citation always shows the
+    # chunk it refers to.
+    evidence_texts: Mapping[str, str] = field(default_factory=dict)
 
 
 def run_doc_qa(
@@ -221,4 +225,5 @@ def run_doc_qa(
         support=support,
         refusal=None,
         answer_text=answer,
+        evidence_texts=evidence_map,
     )

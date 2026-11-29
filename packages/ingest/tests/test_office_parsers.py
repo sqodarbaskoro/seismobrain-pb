@@ -30,7 +30,7 @@ REL = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
 X = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
 
 
-def _zip(parts: dict[str, str]) -> bytes:
+def _zip(parts: dict[str, str] | dict[str, bytes]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         for name, content in parts.items():
@@ -289,3 +289,70 @@ def test_malformed_office_xml_falls_back_to_flat_text() -> None:
     tree = build_p1_registry().parse("broken.docx", data)
     assert tree.parser_version.endswith("-flat")
     assert any("Loose text" in n.text for n in tree.nodes)
+
+
+def _xlsx(sheet_cells: str) -> bytes:
+    return _zip(
+        {
+            "xl/workbook.xml": (
+                f'<workbook {X} {R}><sheets><sheet name="S" sheetId="1" r:id="rId1"/>'
+                "</sheets></workbook>"
+            ),
+            "xl/_rels/workbook.xml.rels": (
+                f"<Relationships {REL}>"
+                '<Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>'
+                "</Relationships>"
+            ),
+            "xl/worksheets/sheet1.xml": (
+                f"<worksheet {X}><sheetData>{sheet_cells}</sheetData></worksheet>"
+            ),
+        }
+    )
+
+
+def test_xlsx_cell_reference_beyond_excel_limit_is_ignored_not_allocated() -> None:
+    cells = (
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Head</t></is></c>'
+        '<c r="XFD1" t="inlineStr"><is><t>Last</t></is></c>'
+        '<c r="ZZZZZZZZZZZZ1" t="inlineStr"><is><t>bomb</t></is></c></row>'
+        '<row r="2"><c r="A2" t="inlineStr"><is><t>a</t></is></c>'
+        '<c r="XFD2" t="inlineStr"><is><t>z</t></is></c></row>'
+    )
+    tree = build_p1_registry().parse("wide.xlsx", _xlsx(cells))
+    table = next(n for n in tree.nodes if n.type == "table")
+    # Only columns holding data are kept (A and XFD); the out-of-range cell is dropped.
+    assert table.cells == [["Head", "Last"], ["a", "z"]]
+
+
+def test_odt_huge_space_count_does_not_allocate() -> None:
+    office = 'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"'
+    text = 'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"'
+    content = (
+        f"<office:document-content {office} {text}><office:body><office:text>"
+        '<text:p>a<text:s text:c="4000000000"/>b</text:p>'
+        "</office:text></office:body></office:document-content>"
+    )
+    tree = build_p1_registry().parse("s.odt", _zip({"content.xml": content}))
+    assert tree.nodes[0].text == "a b"
+
+
+def test_package_total_size_and_part_count_are_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+    slides = {f"ppt/slides/slide{i}.xml": _slide(f"T{i}", ["x" * 400]) for i in range(1, 6)}
+    monkeypatch.setattr(office_parsers, "MAX_PACKAGE_BYTES", 1500)
+    with pytest.raises(OfficeParseError, match="expands beyond"):
+        build_p1_registry().parse("deck.pptx", _zip(slides))
+    monkeypatch.setattr(office_parsers, "MAX_PACKAGE_BYTES", 10**9)
+    monkeypatch.setattr(office_parsers, "MAX_PACKAGE_PARTS", 3)
+    with pytest.raises(OfficeParseError, match="more than 3 parts"):
+        build_p1_registry().parse("deck.pptx", _zip(slides))
+
+
+def test_utf16_document_with_dtd_is_refused() -> None:
+    evil = (
+        '<?xml version="1.0" encoding="UTF-16"?>'
+        '<!DOCTYPE x [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]>'
+        f"<w:document {W}><w:body>{_wp('&b;')}</w:body></w:document>"
+    ).encode("utf-16")
+    assert b"<!DOCTYPE" not in evil  # a byte search would have missed it
+    with pytest.raises(OfficeParseError, match="DTD"):
+        build_p1_registry().parse("evil.docx", _zip({"word/document.xml": evil}))

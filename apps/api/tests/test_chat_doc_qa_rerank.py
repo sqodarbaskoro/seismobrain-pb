@@ -187,3 +187,16 @@ def test_reranker_sees_a_deeper_pool_than_the_llm_and_can_promote_from_it(
     assert reranker.pool_sizes == [33]
     assert result.citations
     assert result.citations[0].title == "Ch04_Torque"
+
+
+def test_result_carries_the_exact_evidence_text_behind_each_label(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    container = _build_container(tmp_path, monkeypatch)
+    result = run_conversation_doc_qa(container, question=_QUESTION, collection_ids=["ops"])
+    assert result.citations
+    texts = {h.text for h in container.search_index.hits}
+    for citation in result.citations:
+        assert result.evidence_texts[citation.evidence_id] in texts
+    assert result.evidence_texts["E1"] == _RERANK_WINNER_TEXT
+    assert result.evidence_texts["E2"] == _BM25_WINNER_TEXT

@@ -29,11 +29,18 @@ from collections.abc import Iterator
 from html import unescape as html_unescape
 from pathlib import PurePosixPath
 from xml.etree import ElementTree as ET
+from xml.parsers import expat
 
 from seismobrain_ingest.document_tree import DocumentTree, TreeNode
 
 # A legitimate Office part is far below this; a zip bomb is not.
 MAX_PART_BYTES = 128 * 1024 * 1024
+# Budget for everything read from one package: per-part limits alone let a small
+# upload declare hundreds of large, highly compressible parts.
+MAX_PACKAGE_BYTES = 256 * 1024 * 1024
+MAX_PACKAGE_PARTS = 5000
+# Excel's last column is XFD (16384); references beyond it are not real cells.
+MAX_XLSX_COLUMNS = 16384
 
 PARSER_VERSION = "office-1"
 
@@ -77,13 +84,38 @@ def _first(el: ET.Element, name: str) -> ET.Element | None:
     return next((d for d in el.iter() if _local(d.tag) == name), None)
 
 
+def _reject_dtd(data: bytes, name: str) -> None:
+    """Office parts never need a DTD. Refusing any document type declaration rules out
+    entity-expansion attacks whatever the expat version. Expat decodes first, so this
+    holds for UTF-16 and other encodings a byte search would miss."""
+
+    def deny(*_args: object) -> None:
+        raise OfficeParseError(f"{name} declares a DTD")
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = deny
+    parser.EntityDeclHandler = deny
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    try:
+        parser.Parse(data, True)
+    except expat.ExpatError:
+        pass  # Not well-formed: reported (and handled) by the real parse.
+
+
 class _Package:
     def __init__(self, data: bytes) -> None:
         try:
             self._zip = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile as exc:
             raise OfficeParseError("not a zip package") from exc
-        self._names = set(self._zip.namelist())
+        infos = self._zip.infolist()
+        if len(infos) > MAX_PACKAGE_PARTS:
+            raise OfficeParseError(f"package has more than {MAX_PACKAGE_PARTS} parts")
+        # Declared sizes can lie, so actual bytes read are also counted in read().
+        if sum(info.file_size for info in infos) > MAX_PACKAGE_BYTES:
+            raise OfficeParseError(f"package expands beyond {MAX_PACKAGE_BYTES} bytes")
+        self._names = {info.filename for info in infos}
+        self._bytes_read = 0
 
     def has(self, name: str) -> bool:
         return name in self._names
@@ -99,16 +131,16 @@ class _Package:
             data = handle.read(MAX_PART_BYTES + 1)
         if len(data) > MAX_PART_BYTES:
             raise OfficeParseError(f"{name} exceeds {MAX_PART_BYTES} bytes")
+        self._bytes_read += len(data)
+        if self._bytes_read > MAX_PACKAGE_BYTES:
+            raise OfficeParseError(f"package expands beyond {MAX_PACKAGE_BYTES} bytes")
         return data
 
     def xml(self, name: str) -> ET.Element | None:
         if name not in self._names:
             return None
         data = self.read(name)
-        # Office parts never need a DTD; refusing one rules out entity-expansion
-        # tricks regardless of the expat version underneath.
-        if b"<!DOCTYPE" in data[:4096] or b"<!ENTITY" in data:
-            raise OfficeParseError(f"{name} declares a DTD")
+        _reject_dtd(data, name)
         try:
             return ET.fromstring(data)
         except ET.ParseError as exc:
@@ -513,14 +545,18 @@ class PptxParser:
 _CELL_REF_RE = re.compile(r"^([A-Z]+)\d*$")
 
 
-def _column_index(ref: str | None, fallback: int) -> int:
+def _column_index(ref: str | None, fallback: int) -> int | None:
+    """Zero-based column of a cell reference ("C7" -> 2); None beyond Excel's limit."""
     match = _CELL_REF_RE.match(ref or "")
     if not match:
-        return fallback
+        return fallback if fallback < MAX_XLSX_COLUMNS else None
+    letters = match.group(1)
+    if len(letters) > 3:
+        return None
     index = 0
-    for char in match.group(1):
+    for char in letters:
         index = index * 26 + (ord(char) - ord("A") + 1)
-    return index - 1
+    return index - 1 if index <= MAX_XLSX_COLUMNS else None
 
 
 def _xlsx_shared_strings(pkg: _Package) -> list[str]:
@@ -571,18 +607,22 @@ class XlsxParser:
             root = pkg.xml(part)
             if root is None:
                 continue
-            rows: list[list[str]] = []
+            sparse_rows: list[dict[int, str]] = []
             for row in root.iter():
                 if _local(row.tag) != "row":
                     continue
                 values: dict[int, str] = {}
                 for position, cell in enumerate(_children(row, "c")):
-                    value = self._cell_value(cell, shared)
-                    if value:
-                        values[_column_index(_attr(cell, "r"), position)] = value
+                    column = _column_index(_attr(cell, "r"), position)
+                    value = self._cell_value(cell, shared) if column is not None else ""
+                    if value and column is not None:
+                        values[column] = value
                 if values:
-                    width = max(values) + 1
-                    rows.append([values.get(i, "") for i in range(width)])
+                    sparse_rows.append(values)
+            # Keep only columns that hold data: a sheet with values in A and XFD
+            # becomes two columns, not 16384 mostly empty ones per row.
+            used = sorted({column for values in sparse_rows for column in values})
+            rows = [[values.get(column, "") for column in used] for values in sparse_rows]
             path = (f"Sheet: {name}",)
             nodes.append(TreeNode(type="section", text=path[0], level=1, heading_path=path))
             node = _table_node(rows, header_rows=1, heading_path=path, attrs={"sheet": name})
@@ -629,8 +669,9 @@ def _odf_text(el: ET.Element) -> str:
         if node.text:
             parts.append(node.text)
         if tag == "s":
-            count = _attr(node, "c")
-            parts.append(" " * (int(count) if count and count.isdigit() else 1))
+            # Runs of spaces are collapsed later anyway; one space keeps words apart
+            # without letting text:c="4000000000" allocate gigabytes.
+            parts.append(" ")
         elif tag in {"tab", "line-break"}:
             parts.append(" ")
         for child in node:

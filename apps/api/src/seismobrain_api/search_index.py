@@ -34,6 +34,8 @@ import re
 import sqlite3
 import threading
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -166,6 +168,7 @@ class InMemorySearchIndex:
     _query_cache: dict[tuple[str, str], NDArray[np.float32]] = field(
         default_factory=dict, init=False, repr=False
     )
+    _cache_lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -196,11 +199,28 @@ class InMemorySearchIndex:
         assert self.db_path is not None
         return sqlite3.connect(self.db_path)
 
-    @staticmethod
-    def _bump(conn: sqlite3.Connection) -> int:
-        conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'generation'")
-        row = conn.execute("SELECT value FROM meta WHERE key = 'generation'").fetchone()
-        return int(row[0])
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """One write transaction that also bumps the shared generation counter.
+
+        The counter is read and bumped under BEGIN IMMEDIATE, so no other process can
+        commit in between. If it was not at the value this instance last loaded,
+        another process wrote since, so the in-memory copy is marked stale (reloaded
+        on the next read) instead of silently skipping that process's changes."""
+        conn = self._connect()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value FROM meta WHERE key = 'generation'").fetchone()
+            before = int(row[0]) if row else 0
+            yield conn
+            conn.execute("UPDATE meta SET value = value + 1 WHERE key = 'generation'")
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        self._generation = before + 1 if before == self._generation else -1
 
     def _reload_if_changed(self) -> None:
         if self.db_path is None:
@@ -257,14 +277,11 @@ class InMemorySearchIndex:
             self._reload_if_changed()
             rowid: int | None = None
             if self.db_path is not None:
-                with self._connect() as conn:
-                    cursor = conn.execute(
+                with self._write() as conn:
+                    rowid = conn.execute(
                         "INSERT INTO hits (data, vec, vec_model) VALUES (?, ?, ?)",
                         self._row(hit, vec),
-                    )
-                    rowid = cursor.lastrowid
-                    self._generation = self._bump(conn)
-                    conn.commit()
+                    ).lastrowid
             self.hits.append(hit)
             self._vectors.append(vec)
             self._rowids.append(rowid)
@@ -280,7 +297,7 @@ class InMemorySearchIndex:
             self._reload_if_changed()
             new_rowids: list[int | None] = [None] * len(hits)
             if self.db_path is not None:
-                with self._connect() as conn:
+                with self._write() as conn:
                     conn.execute(
                         "DELETE FROM hits WHERE json_extract(data, '$.document_id') = ?",
                         (document_id,),
@@ -292,8 +309,6 @@ class InMemorySearchIndex:
                         ).lastrowid
                         for hit, vec in zip(hits, vectors, strict=True)
                     ]
-                    self._generation = self._bump(conn)
-                    conn.commit()
             kept = [
                 entry
                 for entry in zip(self.hits, self._vectors, self._rowids, strict=True)
@@ -336,12 +351,10 @@ class InMemorySearchIndex:
                         updates.append((vec.tobytes(), model, rowid))
                     done += 1
                 if updates and self.db_path is not None:
-                    with self._connect() as conn:
+                    with self._write() as conn:
                         conn.executemany(
                             "UPDATE hits SET vec = ?, vec_model = ? WHERE rowid = ?", updates
                         )
-                        self._generation = self._bump(conn)
-                        conn.commit()
                 self._matrix = None
                 self._matrix_model = None
                 self._matrix_rows = None
@@ -353,21 +366,20 @@ class InMemorySearchIndex:
         moved out of forever, since `add()` is the only other way hits change."""
         with self._lock:
             self._reload_if_changed()
-            changed = False
             for i, hit in enumerate(self.hits):
                 if hit.document_id == document_id and hit.collection_id != collection_id:
                     self.hits[i] = dataclasses.replace(hit, collection_id=collection_id)
-                    changed = True
-            if not changed or self.db_path is None:
+            if self.db_path is None:
                 return
-            with self._connect() as conn:
+            # Always update the table: another process may have written chunks of
+            # this document that the in-memory copy has not loaded yet.
+            with self._write() as conn:
                 conn.execute(
                     "UPDATE hits SET data = json_set(data, '$.collection_id', ?) "
-                    "WHERE json_extract(data, '$.document_id') = ?",
-                    (collection_id, document_id),
+                    "WHERE json_extract(data, '$.document_id') = ? "
+                    "AND json_extract(data, '$.collection_id') != ?",
+                    (collection_id, document_id, collection_id),
                 )
-                self._generation = self._bump(conn)
-                conn.commit()
 
     # --- reads -------------------------------------------------------------------------
 
@@ -439,15 +451,44 @@ class InMemorySearchIndex:
         scored.sort(key=lambda pair: (pair[1], self.hits[pair[0]].score), reverse=True)
         return scored
 
-    def _dense_arm(self, text: str, scoped: list[int]) -> list[tuple[int, float]]:
+    def _prepare_query(self, text: str) -> tuple[str, NDArray[np.float32]] | None:
+        """(model name, query vector) for the dense arm, computed WITHOUT the index lock:
+        embedding can wait on a model load, and holding the lock meanwhile would stall
+        every search, chat and ingest. None when there is no usable dense arm right now
+        (no embedder, fallback backend, or models still loading — then retrieval is
+        keyword-only instead of waiting)."""
         embedder = self.embedder
-        if embedder is None or not text.strip() or not embedder.supports_dense:
+        if embedder is None or not text.strip():
+            return None
+        ready_nowait = getattr(embedder, "ready_nowait", None)
+        if callable(ready_nowait) and not ready_nowait():
+            return None
+        if not embedder.supports_dense:
+            return None
+        name = embedder.name
+        key = (name, text)
+        with self._cache_lock:
+            vector = self._query_cache.get(key)
+        if vector is None:
+            # Cached briefly: chat embeds the same question for the dense arm and
+            # again for the answerability gate.
+            vector = np.asarray(embedder.embed_query(text), dtype=np.float32)
+            with self._cache_lock:
+                if len(self._query_cache) >= 64:
+                    self._query_cache.pop(next(iter(self._query_cache)))
+                self._query_cache[key] = vector
+        return name, vector
+
+    def _dense_arm(
+        self, prepared: tuple[str, NDArray[np.float32]] | None, scoped: list[int]
+    ) -> list[tuple[int, float]]:
+        if prepared is None:
             return []
-        stacked = self._dense_matrix(embedder.name)
+        model, query = prepared
+        stacked = self._dense_matrix(model)
         if stacked is None:
             return []
         matrix, rows = stacked
-        query = self._query_vector(embedder, text)
         if query.shape[0] != matrix.shape[1]:
             return []
         candidates = np.asarray([i for i in scoped if rows[i]], dtype=np.int64)
@@ -459,27 +500,27 @@ class InMemorySearchIndex:
         top = top[np.argsort(-scores[top], kind="stable")]
         return [(int(candidates[j]), float(scores[j])) for j in top]
 
-    def _query_vector(self, embedder: Embedder, text: str) -> NDArray[np.float32]:
-        """Query embeddings are cached briefly: chat embeds the same question for the
-        dense arm and again for the answerability gate."""
-        key = (embedder.name, text)
-        vector = self._query_cache.get(key)
-        if vector is None:
-            vector = np.asarray(embedder.embed_query(text), dtype=np.float32)
-            if len(self._query_cache) >= 64:
-                self._query_cache.pop(next(iter(self._query_cache)))
-            self._query_cache[key] = vector
-        return vector
-
     def top_dense_similarity(
         self, text: str, *, collection_ids: list[str] | None = None
     ) -> float | None:
-        """Highest cosine similarity between the query and any in-scope chunk, or None
-        when there is no dense arm (no embedder, fallback backend, nothing embedded)."""
+        """Highest cosine similarity between the query and any in-scope chunk.
+
+        None when it would not be trustworthy: no dense arm right now, or some
+        in-scope chunk has no vector from the current model yet (backfill or re-chunk
+        still running) — a chunk the arm cannot see may hold the answer, so callers
+        must not refuse on this number."""
+        prepared = self._prepare_query(text)
+        if prepared is None:
+            return None
         with self._lock:
             self._reload_if_changed()
             scoped = self._scoped(collection_ids=collection_ids, filters=None)
-            dense = self._dense_arm(text, scoped) if scoped else []
+            if not scoped:
+                return None
+            stacked = self._dense_matrix(prepared[0])
+            if stacked is None or not all(stacked[1][i] for i in scoped):
+                return None
+            dense = self._dense_arm(prepared, scoped)
             return dense[0][1] if dense else None
 
     def query(
@@ -490,13 +531,14 @@ class InMemorySearchIndex:
         filters: dict[str, Any] | None = None,
         fallback_limit: int = 20,
     ) -> list[IndexedHit]:
+        prepared = self._prepare_query(text)
         with self._lock:
             self._reload_if_changed()
             scoped = self._scoped(collection_ids=collection_ids, filters=filters)
             if not scoped:
                 return []
             bm25 = self._bm25_arm(text, scoped) if _tokens(text) else []
-            dense = self._dense_arm(text, scoped)
+            dense = self._dense_arm(prepared, scoped)
             if dense:
                 fused = weighted_rrf(
                     {

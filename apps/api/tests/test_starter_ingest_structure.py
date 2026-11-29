@@ -150,3 +150,57 @@ def test_documents_chunked_by_an_older_chunker_are_reindexed_keeping_metadata(
     doc = container.collection_access.get_document("d1")
     assert doc is not None and doc["tag"] == "hydraulics"
     assert enqueue_stale_reindex(container) == 0
+
+
+def _ingest_d1(container: AppContainer) -> None:
+    key = "collections/col1/documents/d1/pump.docx"
+    container.object_store.put(key, _docx())
+    container.job_queue.enqueue(
+        INGEST_JOB_NAME,
+        {"document_id": "d1", "collection_id": "col1", "object_key": key, "filename": "pump.docx"},
+    )
+    container.job_queue.run_pending(timeout_seconds=5)
+
+
+def _make_stale(container: AppContainer) -> None:
+    import dataclasses
+
+    old = [
+        dataclasses.replace(
+            h, metadata={k: v for k, v in h.metadata.items() if k != "chunker_version"}
+        )
+        for h in container.search_index.hits
+    ]
+    container.search_index.replace_document("d1", old)
+
+
+def test_reindex_publishes_under_the_collection_current_when_the_job_runs(
+    container: AppContainer,
+) -> None:
+    from seismobrain_api.starter_ingest import enqueue_stale_reindex
+
+    _ingest_d1(container)
+    _make_stale(container)
+    assert enqueue_stale_reindex(container) == 1  # payload says col1
+    # Moved to a restricted collection while the job waits in the queue.
+    container.collection_access.move_document("d1", "restricted")
+    container.search_index.update_document_collection("d1", "restricted")
+    container.job_queue.run_pending(timeout_seconds=5)
+
+    assert {h.collection_id for h in container.search_index.hits} == {"restricted"}
+    assert container.search_index.query(text="discharge pressure", collection_ids=["col1"]) == []
+
+
+def test_reindex_of_a_document_deleted_meanwhile_publishes_nothing(
+    container: AppContainer,
+) -> None:
+    from seismobrain_api.starter_ingest import enqueue_stale_reindex
+
+    _ingest_d1(container)
+    _make_stale(container)
+    assert enqueue_stale_reindex(container) == 1
+    container.collection_access.delete_document("d1")
+    before = list(container.search_index.hits)
+    container.job_queue.run_pending(timeout_seconds=5)
+    # Nothing re-published: the chunks are exactly the stale ones the delete left.
+    assert container.search_index.hits == before

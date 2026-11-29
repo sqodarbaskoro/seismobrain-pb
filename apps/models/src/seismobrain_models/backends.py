@@ -265,15 +265,33 @@ class ResilientBackend:
             return self.primary if self._ready else self.fallback
         # After a failure, retry off the request path: an unreachable model hub can
         # take tens of seconds to give up, and no request should wait for that.
-        if (
-            not self._retrying
-            and time.monotonic() - self._failed_at >= self.retry_seconds
-        ):
-            self._retrying = True
-            threading.Thread(
-                target=self._retry_in_background, name="model-retry", daemon=True
-            ).start()
+        if time.monotonic() - self._failed_at >= self.retry_seconds:
+            self._start_background_load()
         return self.fallback
+
+    def _start_background_load(self) -> None:
+        # A held lock means a load is already running (warm-up or a first-load
+        # caller); a set flag means a background load is already queued.
+        if self._retrying or self._lock.locked():
+            return
+        self._retrying = True
+        threading.Thread(
+            target=self._retry_in_background, name="model-retry", daemon=True
+        ).start()
+
+    def ready_nowait(self) -> bool:
+        """True when the primary models are serving, without ever waiting for a load.
+
+        Callers on a request path (search, chat) use this so a first-run download or a
+        hub timeout never blocks them: while loading they serve keyword-only results.
+        If no load is in progress and one is due, it is started in the background."""
+        if self._ready:
+            return True
+        import time
+
+        if self._failed_at is None or time.monotonic() - self._failed_at >= self.retry_seconds:
+            self._start_background_load()
+        return False
 
     @property
     def answerability_min_similarity(self) -> float | None:

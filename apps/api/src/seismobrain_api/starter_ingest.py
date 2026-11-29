@@ -13,6 +13,7 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
@@ -97,6 +98,36 @@ def build_hits(
     return hits
 
 
+def _current_record(container: AppContainer, document_id: str) -> dict[str, object] | None:
+    doc = container.collection_access.get_document(document_id)
+    return None if doc is None or doc.get("deleted") else doc
+
+
+def _publish_reindex(container: AppContainer, document_id: str, hits: list[IndexedHit]) -> None:
+    """Re-chunked chunks are published under the document's collection as it is *now*,
+    not as it was when the job was queued: a move or delete in between must not put
+    content back where its ACL no longer allows it. The record is not re-created, so
+    tags and corrected metadata survive.
+
+    Moves update the record before rescoping the index, so re-reading the record after
+    publishing closes the remaining window: a move that landed meanwhile is applied
+    here, and one that lands later rescopes these chunks itself."""
+    doc = _current_record(container, document_id)
+    if doc is None:
+        return
+    collection_id = str(doc["collection_id"])
+    container.search_index.replace_document(
+        document_id, [dataclasses.replace(h, collection_id=collection_id) for h in hits]
+    )
+    latest = _current_record(container, document_id)
+    if latest is None:
+        container.search_index.replace_document(document_id, [])
+    elif str(latest["collection_id"]) != collection_id:
+        container.search_index.update_document_collection(
+            document_id, str(latest["collection_id"])
+        )
+
+
 def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, object]], None]:
     def handle(payload: Mapping[str, object]) -> None:
         document_id = str(payload["document_id"])
@@ -126,9 +157,9 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
 
         with ingestion_stage("INDEXED") as counts:
             with ingestion_publication():
-                # A reindex re-chunks an existing document: re-creating its record
-                # would reset tags and corrected metadata to upload defaults.
-                if not payload.get("reindex"):
+                if payload.get("reindex"):
+                    _publish_reindex(container, document_id, hits)
+                else:
                     container.collection_access.add_document(
                         document_id=document_id,
                         collection_id=collection_id,
@@ -139,7 +170,7 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
                         source_path=filename,
                         object_key=object_key,
                     )
-                container.search_index.replace_document(document_id, hits)
+                    container.search_index.replace_document(document_id, hits)
             counts["chunks"] = len(hits)
 
     return handle

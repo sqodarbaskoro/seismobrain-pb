@@ -25,6 +25,17 @@ All notable changes to this project are documented here. The format follows [Kee
 - Table row groups are also bounded by a token budget (whole rows only). The contextual header omits the revision when it is unknown (`chunker-v2`; reindex to apply).
 - Chat generation retries rate-limited or transient provider errors once with backoff, and skips a provider whose circuit breaker is open.
 
+### Security
+- Office parsing: cell references beyond Excel's last column are ignored and only populated columns are kept (a single `r="ZZZZZZZZZZ1"` cell could allocate billions of entries); ODT `text:s` space counts are clamped; each package has a total decompressed budget (256 MiB, actual bytes read) and a part-count limit on top of the per-part limit; DTD/entity declarations are refused by expat itself, so UTF-16 and other encodings no longer bypass the check.
+- A queued re-chunk job publishes under the document's collection at the time it runs, re-checked after publishing, and skips documents deleted meanwhile; it could previously restore chunks to a collection the document had been moved out of.
+
+### Fixed
+- Search index writes read and bump the shared generation counter in one `BEGIN IMMEDIATE` transaction; a write racing another process no longer hides that process's chunks. Collection moves always update the table, including chunks not yet loaded in memory.
+- Search and chat no longer hold the index lock while a model loads: during a first-run download they serve keyword-only results instead of stalling every request.
+- The semantic answerability gate is skipped (word-overlap rule instead) while any in-scope chunk still lacks a vector, so a backfill or re-chunk in progress cannot cause wrong refusals.
+- The standalone models service honours `AIR_GAPPED` and `SB_DATA_DIR` like the Starter app.
+- Evidence snapshots store the text each citation actually referred to; every citation previously got the top search hit.
+
 ## [0.1.0] - 2026-09-19
 
 Initial public release.

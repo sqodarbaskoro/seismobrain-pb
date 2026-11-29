@@ -13,6 +13,8 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+import os
+from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI
@@ -51,11 +53,21 @@ class VerifyRequest(BaseModel):
     model_id: str = "cpu-verify"
 
 
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def create_models_app(
     settings: ModelsSettings | None = None, *, backend: ModelBackend | None = None
 ) -> FastAPI:
     cfg = settings or ModelsSettings()
-    model_backend = backend or build_backend(cfg)
+    # Same inputs as the Starter app: AIR_GAPPED forbids downloads, and model files
+    # live under <SB_DATA_DIR>/models unless SB_MODELS_CACHE_DIR says otherwise.
+    model_backend = backend or build_backend(
+        cfg,
+        data_dir=Path(os.environ.get("SB_DATA_DIR", "data")),
+        air_gapped=_env_flag("AIR_GAPPED"),
+    )
     deterministic = DeterministicBackend(dim=cfg.embed_dim)
     app = FastAPI(title="SeismoBrain Models", version="0.0.0")
     app.state.settings = cfg
