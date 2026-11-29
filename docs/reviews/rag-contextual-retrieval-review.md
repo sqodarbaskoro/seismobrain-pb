@@ -5,6 +5,12 @@ Scope: the code path that actually serves chat answers today (Starter tier), plu
 library modules in `packages/core` that exist but are not yet wired in.
 Date: 2026-09-28 · Commit reviewed: `4e0e558`
 
+> **Status (2026-11-29):** historical. Several gaps described below have since been
+> closed — dense embeddings and fusion in the served path, a cross-encoder reranker over
+> a 50-candidate pool, 100-word chunks, structured parsing. See
+> [docs/architecture/retrieval-pipeline.md](../architecture/retrieval-pipeline.md) for
+> the current design.
+
 ---
 
 ## 1. TL;DR

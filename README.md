@@ -29,9 +29,9 @@ Built by [Sri Yanto Qodarbaskoro](https://www.linkedin.com/in/sqodarbaskoro/) at
 - **Evidence-grounded answers:** The language model references evidence IDs. The server converts those IDs into document, section, and page citations.
 - **Sentence-level verification:** Every generated sentence is checked against its cited evidence. Balanced mode labels unsupported content, while strict mode removes it.
 - **Typed refusals:** The API distinguishes `no_evidence`, `insufficient_evidence`, `out_of_scope`, `policy_blocked`, and `provider_error` results.
-- **Authorization-aware retrieval:** Every retrieval request requires a server-built access-control filter. A second authorization check runs after result fusion and before reranking.
-- **Identifier-aware search:** Separate retrieval paths handle descriptive text and exact identifiers such as error codes, part numbers, and parameter names.
-- **Structure-aware ingestion:** Documents are split at sentence boundaries into parent and child sections without silent text truncation.
+- **Authorization-aware retrieval:** Every retrieval request is limited to the collections the user may read before anything is scored, and fails closed when no collection is readable.
+- **Hybrid search:** Keyword search (exact terms, error codes, part numbers) and semantic search (questions phrased differently from the documents) are fused, then a cross-encoder reranks the candidates. Both run on CPU without a GPU or PyTorch.
+- **Structure-aware ingestion:** Headings, tables, captions, slides, sheets and page numbers are kept from the source file. Text is split at sentence boundaries without silent truncation; tables are split into row groups that repeat their column header.
 - **Broad document support:** The ingestion pipeline accepts TXT, Markdown, PDF, DOCX, HTML, RTF, PPTX, XLSX, and ODT files.
 - **Multiple model providers:** Supported transports include OpenAI-compatible endpoints, OpenRouter, local compatible servers, Anthropic, and Gemini.
 - **Operational tooling:** The repository includes user and workspace management, audit logs, ingestion monitoring, evaluations, backup and restore commands, and deployment assets.
@@ -127,9 +127,9 @@ flowchart LR
 ```
 
 1. **Validation:** The service checks file type, magic bytes, and upload size. Invalid files are quarantined.
-2. **Parsing:** Parsers extract text and available structural information such as sections, pages, and tables.
-3. **Chunking:** Content is divided at sentence boundaries. Parent chunks retain broader section context, while child chunks provide focused retrieval units.
-4. **Indexing:** Search representations and access-control metadata are stored together so authorization can be applied during retrieval.
+2. **Parsing:** Parsers extract text with its structure: headings, tables with their headers, captions, slides, sheets, and the page each paragraph came from.
+3. **Chunking:** Text is divided at sentence boundaries into chunks of up to 100 words within a section; tables become row groups that repeat the column header. Each chunk records its page range and carries a header naming its document, section and table.
+4. **Indexing:** Each chunk is indexed for keyword search and embedded for semantic search, together with its collection, so authorization applies during retrieval.
 5. **Version activation:** A new document version becomes searchable only after indexing and consistency checks complete.
 
 ### Query and answer pipeline
@@ -138,10 +138,10 @@ flowchart LR
 flowchart TD
   A[User question] --> B[Route and optional rewrite]
   B --> C[Build mandatory ACL filter]
-  C --> D[Retrieve text and identifier matches]
+  C --> D[Keyword and semantic retrieval]
   D --> E[Weighted reciprocal rank fusion]
   E --> F[Post-retrieval authorization check]
-  F --> G[Rerank candidates]
+  F --> G[Rerank top 50, keep 20]
   G --> H{Enough evidence?}
   H -->|No| I[Typed refusal]
   H -->|Yes| J[Select diverse evidence]
@@ -156,15 +156,15 @@ The main stages are:
 
 1. **Query routing and rewriting:** The question is classified and may be rewritten for retrieval. Exact identifiers from the original question are preserved.
 2. **Access filtering:** The server constructs a mandatory access-control list (ACL) filter. Retrieval fails closed when this filter is absent.
-3. **Hybrid sparse retrieval:** One BM25 arm searches descriptive text and another focuses on identifiers. Weighted reciprocal rank fusion combines their ranked results.
-4. **Authorization guard:** Candidate documents are checked again against the metadata store. This protects against stale index permissions.
-5. **Reranking and gating:** Candidates are reranked, then an answerability gate decides whether the evidence is sufficient. Insufficient evidence produces a typed refusal.
+3. **Hybrid retrieval:** A BM25 arm finds exact terms and identifiers; a dense arm finds passages that mean the same thing in different words. Weighted reciprocal rank fusion combines them.
+4. **Authorization guard:** Candidates are checked again before use. In the Starter tier, collection scoping is applied before scoring, so out-of-scope chunks are never candidates.
+5. **Reranking and gating:** A cross-encoder reranks the top 50 candidates and keeps 20. The answerability gate then refuses requests that no accessible chunk relates to, before any model call. On-topic questions the documents do not answer are caught later by the model's insufficient-evidence reply and sentence verification.
 6. **Evidence construction:** Diverse passages and relevant section context are assigned stable evidence IDs such as `E1` and `E2`.
 7. **Grounded generation:** The provider receives the question and evidence context. It references evidence IDs rather than creating citation text.
 8. **Verification:** Sentence tags, factual support, and numeric claims are checked before release.
 9. **Citation rendering:** The server maps evidence IDs to trusted document metadata and stores an evidence snapshot for traceability.
 
-This design separates retrieval, generation, verification, and citation rendering. That separation makes failures observable and prevents the model from authoring its own provenance.
+This design separates retrieval, generation, verification, and citation rendering. That separation makes failures observable and prevents the model from authoring its own provenance. Details, measurements and open work: [docs/architecture/retrieval-pipeline.md](docs/architecture/retrieval-pipeline.md).
 
 ## Architecture
 
@@ -205,7 +205,7 @@ The current code and the target design are intentionally documented separately. 
 |---|---|
 | Retrieval | BM25 and dense arms over an in-memory index persisted to SQLite, fused with weighted RRF; a cross-encoder reranks the top 50 and the best 20 go to generation and verification |
 | Dense embeddings | `BAAI/bge-small-en-v1.5` (384 dims) via fastembed / ONNX Runtime on CPU, no PyTorch; keyword-only fallback while the model is unavailable |
-| Reranker | Cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` via fastembed (~9 ms per candidate on a laptop-class CPU) |
+| Reranker | Cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` via fastembed (~10 ms per candidate on a laptop-class CPU) |
 | Answerability gate | Refuses before generation only when neither embedding similarity nor the reranker connects the question to an accessible chunk (calibrated in `eval/results/answerability-gate-v1.md`); word-overlap fallback without the models |
 | Claim verifier | Lightweight lexical implementation |
 | Parsing | `pypdf` for PDF; standard-library structural parsers for DOCX, PPTX, XLSX, ODT, and HTML (headings, tables, captions, slide and page numbers); no OCR or layout analysis |
@@ -359,7 +359,8 @@ curl http://127.0.0.1:8080/ready
 | Starter immediately reports `could not build SPA` (Windows) | Pull the latest changes, run `npm run setup`, and retry. The startup and setup scripts must invoke the Windows npm shim through Node. |
 | Documents do not appear in search | Check the ingestion monitor and wait for the ready state. Review quarantined or failed jobs. |
 | Chat returns a provider error | Add and test a provider in **Admin > Providers**. Confirm the endpoint, model name, credentials, and network access. |
-| Chat returns an evidence refusal | Confirm the relevant documents are ready and accessible to the current user. Try a question whose terms appear in the documents. |
+| Chat returns an evidence refusal | Confirm the relevant documents are ready and accessible to the current user. If `GET /ready` reports `"retrieval": "keyword_only"`, the models have not loaded yet and only questions sharing words with the documents match; see the next row. |
+| `GET /ready` reports `"retrieval": "keyword_only"` | The embedding and reranker models are still loading or could not be downloaded. Run `npm run models:download` (on an air-gapped host, copy `data/models` from a connected machine) and restart. |
 | Adapter tests fail | Start Docker if the failing tests use Testcontainers. |
 | `uv` or `npm` is not recognized (Windows) | Restart your terminal after installing so the updated `PATH` loads, or reinstall using the [official installer](https://docs.astral.sh/uv/getting-started/installation/) and select "Add to PATH". |
 | Scripts fail with `mkdir: cannot create` or similar shell errors (Windows) | Run the guide's `bash` commands in Git Bash or WSL2, or use the PowerShell alternatives in [Configuration](#configuration) and [Team tier with Docker Compose](#team-tier-with-docker-compose). |
@@ -378,8 +379,8 @@ packages/
   core/         Domain, retrieval, and grounding logic
   ingest/       Parsing and ingestion workflows
 deploy/         Docker Compose, Helm, proxy, and observability
-docs/           Operations guides and runbooks
-eval/           Evaluation runner, datasets, calibrations, and results
+docs/           Architecture, operations guides, runbooks, and reviews
+eval/           Evaluation runner, datasets, calibrations, results, and dataset tools
 openapi/        Committed OpenAPI schema
 samples/        Example documents for local testing
 scripts/        Setup, operations, testing, and deployment commands
@@ -387,6 +388,8 @@ scripts/        Setup, operations, testing, and deployment commands
 
 ## Documentation
 
+- [Retrieval and ingestion pipeline](docs/architecture/retrieval-pipeline.md)
+- [Retrieval benchmark results](eval/results/starter-retrieval-v1.md) and [answerability gate calibration](eval/results/answerability-gate-v1.md)
 - [Operations runbooks](docs/runbooks/)
 - [Sizing guide](docs/operations/sizing.md)
 - [Contributing guide](CONTRIBUTING.md)

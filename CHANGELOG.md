@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - Table row groups are also bounded by a token budget (whole rows only). The contextual header omits the revision when it is unknown (`chunker-v2`; reindex to apply).
 - Chat generation retries rate-limited or transient provider errors once with backoff, and skips a provider whose circuit breaker is open.
 
+### Documentation
+- New `docs/architecture/retrieval-pipeline.md`: ingestion, hybrid retrieval, reranking, the answerability gate, models, how the numbers were chosen, and open work. README, sizing guide, upgrade runbook and air-gapped runbook updated to match; the earlier contextual-retrieval review is marked historical.
+
 ### Security
 - Office parsing: cell references beyond Excel's last column are ignored and only populated columns are kept (a single `r="ZZZZZZZZZZ1"` cell could allocate billions of entries); ODT `text:s` space counts are clamped; each package has a total decompressed budget (256 MiB, actual bytes read) and a part-count limit on top of the per-part limit; DTD/entity declarations are refused by expat itself, so UTF-16 and other encodings no longer bypass the check.
 - A queued re-chunk job publishes under the document's collection at the time it runs, re-checked after publishing, and skips documents deleted meanwhile; it could previously restore chunks to a collection the document had been moved out of.
