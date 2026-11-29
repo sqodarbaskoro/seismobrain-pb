@@ -111,11 +111,26 @@ def _content_tokens(text: str) -> set[str]:
 
 @dataclass(frozen=True, slots=True)
 class SemanticGateInput:
-    """Embedding similarity between the question and the closest in-scope chunk, with
-    the threshold calibrated for the embedding model that produced it."""
+    """Model signals for the gate, each with the threshold calibrated for the model
+    that produced it: embedding similarity between the question and the closest
+    in-scope chunk, and optionally the reranker's best score over the evidence."""
 
     top_similarity: float
     min_similarity: float
+    top_rerank_score: float | None = None
+    min_rerank_score: float | None = None
+
+    def accepts(self) -> bool:
+        # Either signal suffices: colloquial questions get low reranker scores but
+        # high similarity; on broad corpora off-topic requests reach moderate
+        # similarity but stay low on the reranker.
+        if self.top_similarity >= self.min_similarity:
+            return True
+        return (
+            self.top_rerank_score is not None
+            and self.min_rerank_score is not None
+            and self.top_rerank_score >= self.min_rerank_score
+        )
 
 
 def heuristic_answerability(
@@ -128,8 +143,9 @@ def heuristic_answerability(
 ) -> GateDecision:
     """Decide whether retrieval found anything worth sending to the model.
 
-    With `semantic` (a calibrated embedding model is available) the gate only refuses
-    questions no in-scope chunk is semantically close to — clearly off-topic requests.
+    With `semantic` (calibrated models are serving) the gate only refuses questions
+    that neither embedding similarity nor the reranker connect to any in-scope chunk —
+    clearly off-topic requests.
     It deliberately does not try to catch on-topic questions the documents happen not
     to answer: no retrieval score separates those from answerable ones (see
     eval/results/answerability-gate-v1.md). The model's INSUFFICIENT_EVIDENCE reply
@@ -146,7 +162,7 @@ def heuristic_answerability(
     if not q_tokens:
         return GateDecision(answerable=True, reason="scoped_inventory")
     if semantic is not None:
-        if semantic.top_similarity >= semantic.min_similarity:
+        if semantic.accepts():
             return GateDecision(answerable=True, reason="semantic_match")
         return GateDecision(answerable=False, reason="low_similarity")
     best_overlap = 0.0

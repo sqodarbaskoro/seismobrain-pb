@@ -34,6 +34,7 @@ from seismobrain_core.envelope import EnvelopeCipher
 from seismobrain_core.ports.llm_provider import LLMCompletion, LLMMessage
 from seismobrain_core.router import RouteClass
 from seismobrain_core.typed_refusals import RefusalType, make_refusal
+from seismobrain_models.backends import order_by_scores
 
 _LLM_KINDS = frozenset({"openai_compatible", "anthropic", "gemini", "ollama_vllm"})
 
@@ -117,10 +118,11 @@ def run_conversation_doc_qa(
         EvidenceItem(chunk_id=_chunk_key(hit), text=hit.text, relevance=float(hit.score))
         for hit in pool
     ]
+    top_rerank_score: float | None = None
     if raw_items:
-        order = gateway.rerank(
-            question, [item.text for item in raw_items], model_id="default"
-        )[:FINAL_TOP_K]
+        scores = gateway.rerank_scores(question, [item.text for item in raw_items])
+        top_rerank_score = max(scores)
+        order = order_by_scores(scores)[:FINAL_TOP_K]
         ranked_items = [
             replace(raw_items[doc_index], relevance=1.0 - (rank / len(order)))
             for rank, doc_index in enumerate(order)
@@ -209,19 +211,29 @@ def run_conversation_doc_qa(
         # Must match the build_context() call above — that's what keeps
         # citation_meta's E-labels aligned with the ones run_doc_qa assigns.
         max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
-        semantic_gate=_semantic_gate(container, question, collection_ids),
+        semantic_gate=_semantic_gate(container, question, collection_ids, top_rerank_score),
     )
 
 
 def _semantic_gate(
-    container: AppContainer, question: str, collection_ids: list[str] | None
+    container: AppContainer,
+    question: str,
+    collection_ids: list[str] | None,
+    top_rerank_score: float | None,
 ) -> SemanticGateInput | None:
-    """Similarity of the closest in-scope chunk, when the active embedding model has a
-    calibrated gate threshold; None leaves the word-overlap gate in charge."""
-    min_similarity = getattr(container.model_backend, "answerability_min_similarity", None)
+    """Model signals for the gate when the active models have calibrated thresholds;
+    None leaves the word-overlap gate in charge (e.g. keyword-only fallback)."""
+    backend = container.model_backend
+    min_similarity = getattr(backend, "answerability_min_similarity", None)
     if min_similarity is None:
         return None
     top = container.search_index.top_dense_similarity(question, collection_ids=collection_ids)
     if top is None:
         return None
-    return SemanticGateInput(top_similarity=top, min_similarity=float(min_similarity))
+    min_rerank = getattr(backend, "answerability_min_rerank_score", None)
+    return SemanticGateInput(
+        top_similarity=top,
+        min_similarity=float(min_similarity),
+        top_rerank_score=top_rerank_score,
+        min_rerank_score=float(min_rerank) if min_rerank is not None else None,
+    )

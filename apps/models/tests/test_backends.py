@@ -144,3 +144,8 @@ def test_gate_threshold_is_known_for_default_model_and_only_while_serving() -> N
     # The fallback's hash vectors carry no meaning: no semantic gate while it serves.
     assert failing.answerability_min_similarity is None
     assert not hasattr(DeterministicBackend(), "answerability_min_similarity")
+
+
+def test_rerank_gate_threshold_follows_the_rerank_model() -> None:
+    assert FastEmbedBackend().answerability_min_rerank_score == -5.0
+    assert FastEmbedBackend(rerank_model="other/xenc").answerability_min_rerank_score is None

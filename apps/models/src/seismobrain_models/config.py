@@ -54,6 +54,8 @@ class ModelsSettings(BaseSettings):
     # Answerability gate: minimum similarity between a question and its closest
     # chunk. Unset: the calibrated value for the embedding model, if known.
     gate_min_similarity: float | None = None
+    # Reranker score that also passes the gate. Unset: calibrated value, if known.
+    gate_min_rerank_score: float | None = None
 
 
 def build_backend(
@@ -74,6 +76,7 @@ def build_backend(
             threads=cfg.threads,
             offline=cfg.offline or air_gapped,
             gate_min_similarity=cfg.gate_min_similarity,
+            gate_min_rerank_score=cfg.gate_min_rerank_score,
         ),
         fallback=DeterministicBackend(dim=cfg.embed_dim),
     )

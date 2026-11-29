@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `GET /ready` reports `retrieval: hybrid | keyword_only`; the admin effective-config shows model status.
 
 ### Changed
+- Answerability gate: with the fastembed models serving, a question is refused before generation only when neither embedding similarity (>= 0.55) nor the reranker (score >= -5) connects it to an in-scope chunk. The previous word-overlap gate refused 21% of answerable questions on the hand-written set (mostly paraphrases) and let through 75% of off-topic requests on SQuAD; the new gate accepts every answerable question on both sets and rejects 92% / 67% of off-topic ones. Calibration: `eval/results/answerability-gate-v1.md`. Without calibrated models the word-overlap rule still applies.
 - Child chunks are now up to 100 words (was 50), chosen from a chunk-size sweep on SQuAD (`eval/results/starter-retrieval-v1.md`): retrieval accuracy is unchanged, the 20 chunks sent to the model carry twice the context and still fit the 2,000-word budget, and there are 2.3x fewer chunks to embed. `chunker-v3`.
 - Documents chunked by an older chunker version are re-ingested automatically at Starter startup from their stored files, keeping tags and corrected metadata (a plain re-ingest used to reset them).
 - If the models cannot load (no network on first start, air-gapped without the files), ingestion and chat keep working with keyword-only retrieval and lexical rerank, and the load is retried in the background. `AIR_GAPPED=true` loads models from the local cache only.

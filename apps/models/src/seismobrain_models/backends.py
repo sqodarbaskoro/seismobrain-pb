@@ -48,6 +48,11 @@ DEFAULT_RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
 GATE_MIN_SIMILARITY: dict[str, float] = {
     DEFAULT_EMBED_MODEL: 0.55,
 }
+# Reranker score that also lets a question through the gate, per reranker model
+# (raw cross-encoder logits; same calibration source).
+GATE_MIN_RERANK_SCORE: dict[str, float] = {
+    DEFAULT_RERANK_MODEL: -5.0,
+}
 
 
 class ModelBackend(Protocol):
@@ -110,6 +115,7 @@ class FastEmbedBackend:
     offline: bool = False
     batch_size: int = 32
     gate_min_similarity: float | None = None
+    gate_min_rerank_score: float | None = None
     _embedder: Any = field(default=None, init=False, repr=False)
     _reranker: Any = field(default=None, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -127,6 +133,12 @@ class FastEmbedBackend:
         if self.gate_min_similarity is not None:
             return self.gate_min_similarity
         return GATE_MIN_SIMILARITY.get(self.embed_model)
+
+    @property
+    def answerability_min_rerank_score(self) -> float | None:
+        if self.gate_min_rerank_score is not None:
+            return self.gate_min_rerank_score
+        return GATE_MIN_RERANK_SCORE.get(self.rerank_model)
 
     def _kwargs(self) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"threads": self.threads}
@@ -267,6 +279,10 @@ class ResilientBackend:
     def answerability_min_similarity(self) -> float | None:
         """Only while the primary models serve: fallback vectors carry no meaning."""
         return self.primary.answerability_min_similarity if self._ready else None
+
+    @property
+    def answerability_min_rerank_score(self) -> float | None:
+        return self.primary.answerability_min_rerank_score if self._ready else None
 
     def warm_up(self) -> None:
         """Load now (blocking); after an earlier failure, try again immediately."""

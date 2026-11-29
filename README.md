@@ -206,6 +206,7 @@ The current code and the target design are intentionally documented separately. 
 | Retrieval | BM25 and dense arms over an in-memory index persisted to SQLite, fused with weighted RRF; a cross-encoder reranks the top 50 and the best 20 go to generation and verification |
 | Dense embeddings | `BAAI/bge-small-en-v1.5` (384 dims) via fastembed / ONNX Runtime on CPU, no PyTorch; keyword-only fallback while the model is unavailable |
 | Reranker | Cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` via fastembed (~9 ms per candidate on a laptop-class CPU) |
+| Answerability gate | Refuses before generation only when neither embedding similarity nor the reranker connects the question to an accessible chunk (calibrated in `eval/results/answerability-gate-v1.md`); word-overlap fallback without the models |
 | Claim verifier | Lightweight lexical implementation |
 | Parsing | `pypdf` for PDF; standard-library structural parsers for DOCX, PPTX, XLSX, ODT, and HTML (headings, tables, captions, slide and page numbers); no OCR or layout analysis |
 | Vector database | Qdrant adapters exist, but the current Starter API path does not use them |

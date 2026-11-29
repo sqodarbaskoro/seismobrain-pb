@@ -81,3 +81,19 @@ def test_inventory_question_passes_the_semantic_gate_too() -> None:
         semantic=SemanticGateInput(top_similarity=0.2, min_similarity=0.6),
     )
     assert decision.reason == "scoped_inventory"
+
+
+def test_strong_rerank_score_passes_when_similarity_is_low() -> None:
+    gate = SemanticGateInput(
+        top_similarity=0.40, min_similarity=0.55, top_rerank_score=2.0, min_rerank_score=-5.0
+    )
+    decision = heuristic_answerability("pump pressure limit", _PUMP, semantic=gate)
+    assert decision.reason == "semantic_match"
+
+
+def test_both_signals_low_is_refused() -> None:
+    gate = SemanticGateInput(
+        top_similarity=0.40, min_similarity=0.55, top_rerank_score=-11.0, min_rerank_score=-5.0
+    )
+    decision = heuristic_answerability("bake banana bread", _PUMP, semantic=gate)
+    assert decision.reason == "low_similarity"
