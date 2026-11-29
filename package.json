@@ -29,6 +29,8 @@
     "db:migrate": "node scripts/db-migrate.mjs",
     "keys:rotate": "node scripts/keys-rotate.mjs",
     "sample:load": "node scripts/sample-load.mjs",
+    "models:download": "uv run python -m seismobrain_models.download",
+    "eval:retrieval": "uv run python -m seismobrain_api.retrieval_bench",
     "calibrate": "node scripts/eval-env.mjs calibrate",
     "eval": "node scripts/eval-env.mjs eval",
     "eval:ci": "node scripts/eval-env.mjs ci",
@@ -49,7 +51,11 @@
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.3",
-    "eslint": "10.10.0",
+    "eslint": "^10.16.0",
     "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "vite": "7.3.8",
+    "vitest": "5.1.2"
   }
 }

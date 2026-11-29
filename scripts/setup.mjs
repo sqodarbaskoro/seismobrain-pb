@@ -81,6 +81,22 @@ function ensureEnv() {
   console.log("OK: generated .env with random secrets");
 }
 
+function downloadModels() {
+  // Embedding + reranker models (~150 MB, once). Not fatal: without them the app
+  // starts with BM25-only retrieval and fetches the models on first start instead.
+  const result = spawnSync("uv", ["run", "python", "-m", "seismobrain_models.download"], {
+    cwd: root,
+    stdio: "inherit",
+    env: process.env,
+  });
+  if (result.status !== 0) {
+    console.warn(
+      "WARN: model download failed; retrieval stays keyword-only until it succeeds. " +
+        "Retry with: npm run models:download",
+    );
+  }
+}
+
 function ensureFirstAdmin() {
   const adminPath = path.join(root, "data", "first-admin.json");
   fs.mkdirSync(path.dirname(adminPath), { recursive: true });
@@ -109,6 +125,7 @@ ensureEnv();
 if (!ciSmoke) {
   run("uv", ["sync"]);
   run("npm", ["install"]);
+  downloadModels();
 } else {
   // CI smoke assumes workspace deps are already installed; refresh lock if needed.
   run("uv", ["sync", "--frozen"]);

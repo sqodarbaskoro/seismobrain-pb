@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-19
-Version: 0.3.1
+Modified: 2026-11-29
+Version: 0.4.0
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -20,6 +20,7 @@ from pathlib import PurePosixPath
 import pypdf
 
 from seismobrain_ingest.document_tree import DocumentTree, TreeNode
+from seismobrain_ingest.office_parsers import DocxParser
 from seismobrain_ingest.page_mapping import PageText
 from seismobrain_ingest.parser_plugins import ParserRegistry
 
@@ -28,8 +29,11 @@ def build_p0_registry() -> ParserRegistry:
     registry = ParserRegistry()
     registry.register(_TextMarkdownParser())
     registry.register(_PdfStubParser())
-    registry.register(_DocxStubParser())
+    registry.register(DocxParser())
     return registry
+
+
+_MD_TABLE_SEPARATOR_RE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
 class _TextMarkdownParser:
@@ -49,11 +53,15 @@ class _TextMarkdownParser:
                 nodes.append(TreeNode(type="list", children=list(list_items)))
                 list_items = []
 
+        previous_was_table = False
         for raw_line in text.splitlines():
             line = raw_line.rstrip()
             if not line.strip():
                 flush_list()
+                previous_was_table = False
                 continue
+            if not re.match(r"^\s*\|(.+)\|\s*$", line):
+                previous_was_table = False
             heading = re.match(r"^(#{1,6})\s+(.*)$", line)
             if heading:
                 flush_list()
@@ -119,18 +127,30 @@ class _TextMarkdownParser:
                         )
                     )
                 continue
-            table = re.match(r"^\|(.+)\|$", line)
-            if table and "---" not in line:
+            table = re.match(r"^\s*\|(.+)\|\s*$", line)
+            if table:
                 flush_list()
-                cells = [[c.strip() for c in table.group(1).split("|")]]
-                nodes.append(
-                    TreeNode(
-                        type="table",
-                        cells=cells,
-                        header_rows=1,
-                        heading_path=tuple(heading_path),
-                    )
+                continuing = bool(
+                    previous_was_table and nodes and nodes[-1].type == "table"
                 )
+                previous_was_table = True
+                if _MD_TABLE_SEPARATOR_RE.match(line):
+                    # Rows above the |---| line are the header.
+                    if continuing:
+                        nodes[-1].header_rows = len(nodes[-1].cells)
+                    continue
+                row = [c.strip() for c in table.group(1).split("|")]
+                if continuing:
+                    nodes[-1].cells.append(row)
+                else:
+                    nodes.append(
+                        TreeNode(
+                            type="table",
+                            cells=[row],
+                            header_rows=1,
+                            heading_path=tuple(heading_path),
+                        )
+                    )
                 continue
             figure = re.match(r"^!\[([^\]]*)\]\(([^)]+)\)$", line)
             if figure:
@@ -179,9 +199,20 @@ def assign_pdf_heading_paths(
     between them); the rest of the block is kept as one body paragraph so a wrapped
     sentence is never split mid-sentence.
     """
+    return [
+        (text, path) for text, path, _ in assign_pdf_heading_paths_indexed(paragraphs)
+    ]
+
+
+def assign_pdf_heading_paths_indexed(
+    paragraphs: list[str],
+) -> list[tuple[str, tuple[str, ...], int]]:
+    """`assign_pdf_heading_paths`, plus the index of the input block each output came
+    from (a block can yield a heading and a body), so callers can carry per-block
+    metadata such as the source page."""
     stack: list[tuple[int, str]] = []
-    out: list[tuple[str, tuple[str, ...]]] = []
-    for block in paragraphs:
+    out: list[tuple[str, tuple[str, ...], int]] = []
+    for index, block in enumerate(paragraphs):
         first_line, _, rest = block.partition("\n")
         number = first_line.split(" ", 1)[0] if first_line else ""
         if (
@@ -192,11 +223,11 @@ def assign_pdf_heading_paths(
             while stack and stack[-1][0] >= depth:
                 stack.pop()
             stack.append((depth, first_line))
-            out.append((first_line, tuple(text for _, text in stack)))
+            out.append((first_line, tuple(text for _, text in stack), index))
             if rest.strip():
-                out.append((rest.strip(), tuple(text for _, text in stack)))
+                out.append((rest.strip(), tuple(text for _, text in stack), index))
         else:
-            out.append((block, tuple(text for _, text in stack)))
+            out.append((block, tuple(text for _, text in stack), index))
     return out
 
 
@@ -228,15 +259,24 @@ class _PdfStubParser:
     @staticmethod
     def _extract_with_pypdf(data: bytes) -> list[TreeNode]:
         pages = extract_pdf_page_texts(data)
-        paragraphs = [
-            paragraph.strip()
+        blocks = [
+            (paragraph.strip(), page.page)
             for page in pages
             for paragraph in re.split(r"\n\s*\n", page.text)
             if paragraph.strip()
         ]
+        # Page numbers come straight from the page each block was extracted from,
+        # so a chunk's citation page never depends on re-finding its text later.
         return [
-            TreeNode(type="paragraph", text=text, heading_path=heading_path)
-            for text, heading_path in assign_pdf_heading_paths(paragraphs)
+            TreeNode(
+                type="paragraph",
+                text=text,
+                heading_path=heading_path,
+                attrs={"page": str(blocks[source][1])},
+            )
+            for text, heading_path, source in assign_pdf_heading_paths_indexed(
+                [text for text, _ in blocks]
+            )
         ]
 
     @staticmethod
@@ -254,24 +294,3 @@ class _PdfStubParser:
             runs = re.findall(r"[A-Za-z][A-Za-z0-9 ,.;:'-]{3,}", text)
             paragraphs = [TreeNode(type="paragraph", text=run) for run in runs[:20]]
         return paragraphs
-
-
-class _DocxStubParser:
-    formats = frozenset({"docx"})
-
-    def parse(self, filename: str, data: bytes) -> DocumentTree:
-        import io
-        import zipfile
-
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            xml = archive.read("word/document.xml").decode("utf-8")
-        texts = re.findall(r"<w:t[^>]*>(.*?)</w:t>", xml)
-        joined = " ".join(t.strip() for t in texts if t.strip())
-        nodes: list[TreeNode] = []
-        if joined:
-            nodes.append(TreeNode(type="paragraph", text=joined))
-        return DocumentTree(
-            title=PurePosixPath(filename).stem,
-            format="docx",
-            nodes=nodes or [TreeNode(type="paragraph", text="(empty docx)")],
-        )

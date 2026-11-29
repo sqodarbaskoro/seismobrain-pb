@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Real embeddings and reranking on CPU via fastembed (ONNX Runtime, no PyTorch): `BAAI/bge-small-en-v1.5` and the `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder, ~150 MB of model files downloaded by `npm run setup` / `npm run models:download` into `data/models`.
+- Hybrid Starter retrieval: BM25 and dense arms over the same ACL-scoped chunks, fused with weighted RRF. Chat reranks the top 50 fused candidates and sends the best 20 to the model.
+- Vectors persist next to chunks in `search_index.db`, tagged with the embedding model. Chunks without a vector for the current model (older installs, a changed model, or ingest while models were unavailable) are embedded automatically once the models load.
+- `npm run eval:retrieval` and `eval/datasets/starter-retrieval-v1`: compares keyword-only, hybrid and reranked retrieval (see `eval/results/starter-retrieval-v1.md`).
+- `GET /ready` reports `retrieval: hybrid | keyword_only`; the admin effective-config shows model status.
+
+### Changed
+- Answerability gate: with the fastembed models serving, a question is refused before generation only when neither embedding similarity (>= 0.55) nor the reranker (score >= -5) connects it to an in-scope chunk. The previous word-overlap gate refused 21% of answerable questions on the hand-written set (mostly paraphrases) and let through 75% of off-topic requests on SQuAD; the new gate accepts every answerable question on both sets and rejects 92% / 67% of off-topic ones. Calibration: `eval/results/answerability-gate-v1.md`. Without calibrated models the word-overlap rule still applies.
+- Child chunks are now up to 100 words (was 50), chosen from a chunk-size sweep on SQuAD (`eval/results/starter-retrieval-v1.md`): retrieval accuracy is unchanged, the 20 chunks sent to the model carry twice the context and still fit the 2,000-word budget, and there are 2.3x fewer chunks to embed. `chunker-v3`.
+- Documents chunked by an older chunker version are re-ingested automatically at Starter startup from their stored files, keeping tags and corrected metadata (a plain re-ingest used to reset them).
+- If the models cannot load (no network on first start, air-gapped without the files), ingestion and chat keep working with keyword-only retrieval and lexical rerank, and the load is retried in the background. `AIR_GAPPED=true` loads models from the local cache only.
+- The Starter search index no longer re-reads the whole SQLite table on every query; it reloads only when another writer changed it, and caches BM25 token counts.
+- DOCX, PPTX, XLSX and ODT are parsed with the standard library into headings, paragraphs, captions and tables instead of one flattened paragraph per file. DOCX headings are detected by style name (localised style ids work) and pages come from Word's rendered page breaks when present. PPTX follows presentation order and includes speaker notes. XLSX sheets become tables. Malformed XML falls back to flat text; DTDs and oversized parts are refused.
+- HTML is parsed with `html.parser`: headings, paragraphs and tables, with scripts and styles skipped.
+- Markdown table rows form one table (the `|---|` separator is no longer indexed as text).
+- Starter ingest feeds tables to the table-aware chunker: row groups repeat the column header and carry the table caption in their contextual header; citations show the table reference.
+- Chunks carry the page span reported by the parser; citations render `pp.N-M` for chunks that cross pages. Fuzzy page alignment is kept only as a fallback.
+- Table row groups are also bounded by a token budget (whole rows only). The contextual header omits the revision when it is unknown (`chunker-v2`; reindex to apply).
+- Chat generation retries rate-limited or transient provider errors once with backoff, and skips a provider whose circuit breaker is open.
+
+### Documentation
+- New `docs/architecture/retrieval-pipeline.md`: ingestion, hybrid retrieval, reranking, the answerability gate, models, how the numbers were chosen, and open work. README, sizing guide, upgrade runbook and air-gapped runbook updated to match; the earlier contextual-retrieval review is marked historical.
+
+### Security
+- Office parsing: cell references beyond Excel's last column are ignored and only populated columns are kept (a single `r="ZZZZZZZZZZ1"` cell could allocate billions of entries); ODT `text:s` space counts are clamped; each package has a total decompressed budget (256 MiB, actual bytes read) and a part-count limit on top of the per-part limit; DTD/entity declarations are refused by expat itself, so UTF-16 and other encodings no longer bypass the check.
+- A queued re-chunk job publishes under the document's collection at the time it runs, re-checked after publishing, and skips documents deleted meanwhile; it could previously restore chunks to a collection the document had been moved out of.
+
+### Fixed
+- Search index writes read and bump the shared generation counter in one `BEGIN IMMEDIATE` transaction; a write racing another process no longer hides that process's chunks. Collection moves always update the table, including chunks not yet loaded in memory.
+- Search and chat no longer hold the index lock while a model loads: during a first-run download they serve keyword-only results instead of stalling every request.
+- The semantic answerability gate is skipped (word-overlap rule instead) while any in-scope chunk still lacks a vector, so a backfill or re-chunk in progress cannot cause wrong refusals.
+- The standalone models service honours `AIR_GAPPED` and `SB_DATA_DIR` like the Starter app.
+- Evidence snapshots store the text each citation actually referred to; every citation previously got the top search hit.
+
 ## [0.1.0] - 2026-09-19
 
 Initial public release.

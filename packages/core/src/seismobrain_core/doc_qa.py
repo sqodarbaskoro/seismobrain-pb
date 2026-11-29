@@ -16,9 +16,13 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
-from seismobrain_core.answerability import EvidenceSnippet, heuristic_answerability
+from seismobrain_core.answerability import (
+    EvidenceSnippet,
+    SemanticGateInput,
+    heuristic_answerability,
+)
 from seismobrain_core.citation_renderer import CitationMetadata, RenderedCitation, render_citations
 from seismobrain_core.context_builder import EvidenceItem, build_context
 from seismobrain_core.generation_params import generation_params_for_mode
@@ -83,6 +87,10 @@ class DocQaResult:
     support: SupportLabelRecord | None
     refusal: Refusal | None
     answer_text: str | None
+    # E-label -> exact evidence text given to the model (empty when no generation ran).
+    # Evidence snapshots and audit records use this, so a citation always shows the
+    # chunk it refers to.
+    evidence_texts: Mapping[str, str] = field(default_factory=dict)
 
 
 def run_doc_qa(
@@ -97,6 +105,7 @@ def run_doc_qa(
     mode: GroundingMode = GroundingMode.BALANCED,
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
     history_summary: str = "",
+    semantic_gate: SemanticGateInput | None = None,
 ) -> DocQaResult:
     """route → retrieve → guard → rerank → gate → context → generate → verify → render."""
     decision = route_query(question)
@@ -125,8 +134,16 @@ def run_doc_qa(
     gate = heuristic_answerability(
         question,
         [EvidenceSnippet(text=e.text, relevance=e.relevance) for e in ranked],
+        semantic=semantic_gate,
     )
     if not gate.answerable:
+        if semantic_gate is not None:
+            _logger.info(
+                "doc_qa gate %s top_similarity=%.3f min=%.3f",
+                gate.reason,
+                semantic_gate.top_similarity,
+                semantic_gate.min_similarity,
+            )
         _log_refusal_diagnostics(question, ranked, citation_meta)
         return DocQaResult(
             route=decision,
@@ -208,4 +225,5 @@ def run_doc_qa(
         support=support,
         refusal=None,
         answer_text=answer,
+        evidence_texts=evidence_map,
     )

@@ -16,6 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from seismobrain_adapters.evidence.inline import InlineEvidenceSnapshotStore
+from seismobrain_adapters.llm.resilience import BreakerRegistry
 from seismobrain_adapters.llm.transport import HttpxJsonTransport, JsonHttpTransport
 from seismobrain_api.admin_catalog import AdminCatalog
 from seismobrain_api.analytics import AnalyticsStore
@@ -47,6 +48,7 @@ from seismobrain_core.ports import (
     ObjectStore,
     RateLimiter,
 )
+from seismobrain_models.backends import DeterministicBackend, ModelBackend
 
 
 @dataclass(slots=True)
@@ -62,6 +64,11 @@ class AppContainer:
     authorization_guard: AuthorizationGuard
     user_store: UserStore
     llm_transport: JsonHttpTransport = field(default_factory=HttpxJsonTransport)
+    # Per-provider circuit breakers shared by every chat request in this process.
+    llm_breakers: BreakerRegistry = field(default_factory=BreakerRegistry)
+    # Embedding + rerank models. The deterministic default keeps tests and smoke
+    # runs offline; the Starter app wires the fastembed backend (see starter.py).
+    model_backend: ModelBackend = field(default_factory=DeterministicBackend)
     refresh_token_store: RefreshTokenStore = field(
         default_factory=InMemoryRefreshTokenStore
     )

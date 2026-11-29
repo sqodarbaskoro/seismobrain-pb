@@ -107,8 +107,11 @@ def test_starter_ingest_stamps_real_page_numbers(
     page2_hits = container.search_index.query(text="calibration procedure warm up")
     assert page1_hits
     assert page2_hits
-    assert page1_hits[0].metadata["page"] == 1
-    assert page2_hits[0].metadata["page"] == 2
+    # Short pages can share one chunk; its page range must then cover both, so the
+    # citation reads "pp.1-2" rather than pointing at a single wrong page.
+    for hits, page in ((page1_hits, 1), (page2_hits, 2)):
+        meta = hits[0].metadata
+        assert meta["page"] <= page <= (meta["page_end"] or meta["page"])
 
 
 def _pdf_with_heading(heading: str, body: str) -> bytes:
@@ -176,3 +179,45 @@ def test_starter_ingest_stamps_real_section_headings(
     hits = container.search_index.query(text="section editor insert delete renumber")
     assert hits
     assert hits[0].metadata["section_path"] == "1.3 Section Editor"
+
+
+def test_long_pdf_pages_get_their_own_page_numbers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Pages longer than a chunk: text well inside page 1 or page 2 sits in a chunk
+    # that does not cross the page break, so it cites exactly its own page.
+    from seismobrain_api.document_text import extract_structured_document
+    from seismobrain_api.starter_ingest import build_hits
+
+    def page_text(word: str) -> str:
+        return " ".join(f"{word}{i} is noted." for i in range(60))
+
+    writer = PdfWriter()
+    for text in (page_text("alpha"), page_text("omega")):
+        page = writer.add_blank_page(width=200, height=200)
+        stream = StreamObject()
+        stream.set_data(f"BT /F1 12 Tf 10 100 Td ({text}) Tj ET".encode())
+        font = DictionaryObject()
+        font[NameObject("/Type")] = NameObject("/Font")
+        font[NameObject("/Subtype")] = NameObject("/Type1")
+        font[NameObject("/BaseFont")] = NameObject("/Helvetica")
+        resources = DictionaryObject()
+        fontdict = DictionaryObject()
+        fontdict[NameObject("/F1")] = writer._add_object(font)  # noqa: SLF001
+        resources[NameObject("/Font")] = fontdict
+        page[NameObject("/Contents")] = writer._add_object(stream)  # noqa: SLF001
+        page[NameObject("/Resources")] = resources
+    buf = io.BytesIO()
+    writer.write(buf)
+
+    hits = build_hits(
+        document_id="d",
+        collection_id="c",
+        title="t",
+        document=extract_structured_document("t.pdf", buf.getvalue()),
+        pages=[],
+    )
+    first_page = [h for h in hits if "alpha0 " in h.text][0].metadata
+    last_page = [h for h in hits if "omega59 " in h.text][0].metadata
+    assert (first_page["page"], first_page["page_end"]) == (1, 1)
+    assert (last_page["page"], last_page["page_end"]) == (2, 2)

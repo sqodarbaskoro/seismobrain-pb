@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-16
-Version: 0.1.0
+Modified: 2026-11-29
+Version: 0.2.0
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -28,6 +28,8 @@ class CitationMetadata:
     # Retrieval relevance in [0, 1], highest-ranked = 1.0. Defaulted so existing
     # call sites (tests, export_routes.py) that predate this field keep working.
     relevance: float = 1.0
+    # Last page of a chunk that spans pages; None (or == page) for a single page.
+    page_end: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +59,10 @@ def render_citations(
         if meta.section_path:
             parts.append(meta.section_path)
         if meta.page is not None:
-            parts.append(f"p.{meta.page}")
+            if meta.page_end is not None and meta.page_end > meta.page:
+                parts.append(f"pp.{meta.page}-{meta.page_end}")
+            else:
+                parts.append(f"p.{meta.page}")
         if meta.table_ref:
             parts.append(meta.table_ref)
         parts.append(meta.extraction_method)

@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-17
-Modified: 2026-09-18
-Version: 0.3.0
+Modified: 2026-11-29
+Version: 0.4.0
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import partial
 
 from seismobrain_adapters.llm.strategies import (
     AnthropicProvider,
@@ -24,6 +25,8 @@ from seismobrain_adapters.llm.strategies import (
 from seismobrain_adapters.models.in_process import InProcessModelGateway
 from seismobrain_api.container import AppContainer
 from seismobrain_api.provider_test import build_strategy
+from seismobrain_api.search_index import IndexedHit
+from seismobrain_core.answerability import SemanticGateInput
 from seismobrain_core.citation_renderer import CitationMetadata
 from seismobrain_core.context_builder import EvidenceItem, build_context
 from seismobrain_core.doc_qa import DEFAULT_MAX_CONTEXT_TOKENS, DocQaResult, run_doc_qa
@@ -31,8 +34,17 @@ from seismobrain_core.envelope import EnvelopeCipher
 from seismobrain_core.ports.llm_provider import LLMCompletion, LLMMessage
 from seismobrain_core.router import RouteClass
 from seismobrain_core.typed_refusals import RefusalType, make_refusal
+from seismobrain_models.backends import order_by_scores
 
 _LLM_KINDS = frozenset({"openai_compatible", "anthropic", "gemini", "ollama_vllm"})
+
+# Fused candidates the cross-encoder reranks, and how many survive into context.
+RERANK_POOL = 50
+FINAL_TOP_K = 20
+
+
+def _chunk_key(hit: IndexedHit) -> str:
+    return str(hit.metadata.get("chunk_id") or hit.document_id)
 
 
 _ProviderStrategy = OpenAICompatibleProvider | AnthropicProvider | GeminiProvider
@@ -41,7 +53,8 @@ _ProviderStrategy = OpenAICompatibleProvider | AnthropicProvider | GeminiProvide
 def _provider_candidates(
     container: AppContainer,
 ) -> list[tuple[_ProviderStrategy, str, str]]:
-    """Newest providers first so a later working config beats an earlier dead one."""
+    """Newest providers first so a later working config beats an earlier dead one.
+    The third element is the provider's circuit-breaker key."""
     records = [
         p
         for p in container.admin_catalog.list_providers()
@@ -62,7 +75,7 @@ def _provider_candidates(
             api_key=api_key,
             transport=container.llm_transport,
         )
-        candidates.append((strategy, record.models[0], record.kind))
+        candidates.append((strategy, record.models[0], f"{record.id}:{record.models[0]}"))
     return candidates
 
 
@@ -88,37 +101,38 @@ def run_conversation_doc_qa(
             refusal=make_refusal(RefusalType.PROVIDER_ERROR),
             answer_text=None,
         )
-    gateway = InProcessModelGateway()
+    gateway = InProcessModelGateway(backend=container.model_backend)
 
     # Retrieval + rerank are computed once up front (not inside the retrieve/rerank
     # closures) so citation_meta's E-labels can be derived from the exact same
     # relevance-sorted order that context_builder.build_context uses internally —
     # otherwise the two would drift out of sync whenever rerank actually changes an
     # item's relevance, and a citation could point at the wrong chunk's metadata.
-    hits = container.search_index.query(text=question, collection_ids=collection_ids)[
-        :20
+    # Rerank a deeper fused pool than the LLM will see: a cross-encoder can only
+    # promote a chunk that made it into the pool, so cutting to the final size
+    # before reranking would leave it nothing to recover.
+    pool = container.search_index.query(text=question, collection_ids=collection_ids)[
+        :RERANK_POOL
     ]
-    hit_by_chunk_id = {
-        str(hit.metadata.get("chunk_id") or hit.document_id): hit for hit in hits
-    }
     raw_items = [
-        EvidenceItem(
-            chunk_id=str(hit.metadata.get("chunk_id") or hit.document_id),
-            text=hit.text,
-            relevance=float(hit.score),
-        )
-        for hit in hits
+        EvidenceItem(chunk_id=_chunk_key(hit), text=hit.text, relevance=float(hit.score))
+        for hit in pool
     ]
+    top_rerank_score: float | None = None
     if raw_items:
-        order = gateway.rerank(
-            question, [item.text for item in raw_items], model_id="cpu-rerank"
-        )
+        scores = gateway.rerank_scores(question, [item.text for item in raw_items])
+        top_rerank_score = max(scores)
+        order = order_by_scores(scores)[:FINAL_TOP_K]
         ranked_items = [
             replace(raw_items[doc_index], relevance=1.0 - (rank / len(order)))
             for rank, doc_index in enumerate(order)
         ]
     else:
         ranked_items = []
+    kept_ids = {item.chunk_id for item in ranked_items}
+    raw_items = [item for item in raw_items if item.chunk_id in kept_ids]
+    hits = [hit for hit in pool if _chunk_key(hit) in kept_ids]
+    hit_by_chunk_id = {_chunk_key(hit): hit for hit in hits}
     ranked_by_chunk_id = {item.chunk_id: item for item in ranked_items}
 
     def retrieve(_q: str) -> list[EvidenceItem]:
@@ -141,14 +155,20 @@ def run_conversation_doc_qa(
         seed: int,
     ) -> LLMCompletion:
         last_error: Exception | None = None
-        for strategy, model_id, _kind in candidates:
+        for strategy, model_id, breaker_key in candidates:
+            # One backoff retry on rate limits / transient upstream errors; a provider
+            # that keeps failing is skipped (circuit open) instead of timing out again.
+            breaker = container.llm_breakers.get(breaker_key)
             try:
-                return strategy.complete(
-                    messages,
-                    model_id=model_id,
-                    temperature=temperature,
-                    seed=seed,
-                    max_tokens=max_tokens,
+                return breaker.call(
+                    partial(
+                        strategy.complete,
+                        messages,
+                        model_id=model_id,
+                        temperature=temperature,
+                        seed=seed,
+                        max_tokens=max_tokens,
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 — try next configured provider
                 last_error = exc
@@ -171,7 +191,8 @@ def run_conversation_doc_qa(
             title=str(hit.metadata.get("title") or hit.document_id) if hit else item.chunk_id,
             section_path=str(hit.metadata.get("section_path") or "") if hit else "",
             page=(int(hit.metadata.get("page") or 0) or None) if hit else None,
-            table_ref=None,
+            page_end=(int(hit.metadata.get("page_end") or 0) or None) if hit else None,
+            table_ref=(str(hit.metadata.get("table_ref") or "") or None) if hit else None,
             extraction_method=(
                 str(hit.metadata.get("extraction_method") or "digital") if hit else "digital"
             ),
@@ -190,4 +211,29 @@ def run_conversation_doc_qa(
         # Must match the build_context() call above — that's what keeps
         # citation_meta's E-labels aligned with the ones run_doc_qa assigns.
         max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
+        semantic_gate=_semantic_gate(container, question, collection_ids, top_rerank_score),
+    )
+
+
+def _semantic_gate(
+    container: AppContainer,
+    question: str,
+    collection_ids: list[str] | None,
+    top_rerank_score: float | None,
+) -> SemanticGateInput | None:
+    """Model signals for the gate when the active models have calibrated thresholds;
+    None leaves the word-overlap gate in charge (e.g. keyword-only fallback)."""
+    backend = container.model_backend
+    min_similarity = getattr(backend, "answerability_min_similarity", None)
+    if min_similarity is None:
+        return None
+    top = container.search_index.top_dense_similarity(question, collection_ids=collection_ids)
+    if top is None:
+        return None
+    min_rerank = getattr(backend, "answerability_min_rerank_score", None)
+    return SemanticGateInput(
+        top_similarity=top,
+        min_similarity=float(min_similarity),
+        top_rerank_score=top_rerank_score,
+        min_rerank_score=float(min_rerank) if min_rerank is not None else None,
     )

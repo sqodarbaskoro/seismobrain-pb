@@ -281,17 +281,10 @@ def post_message(
             yield emit("final", refusal_payload)
             return
 
+        # The exact text each cited E-label carried in the model's context — not a
+        # fresh search, which returned the same top hit for every citation.
         evidence_text = {
-            c.evidence_id: next(
-                (
-                    h.text
-                    for h in container.search_index.query(
-                        text=resolved_question, collection_ids=collection_ids
-                    )
-                    if True
-                ),
-                c.title,
-            )
+            c.evidence_id: result.evidence_texts.get(c.evidence_id, c.title)
             for c in result.citations
         }
         # Prefer citation texts from grounding sentences' evidence when available.

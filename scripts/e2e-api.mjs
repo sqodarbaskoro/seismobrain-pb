@@ -34,6 +34,9 @@ const env = {
   JWT_SECRET: process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex"),
   MASTER_KEY: process.env.MASTER_KEY || crypto.randomBytes(32).toString("hex"),
   SB_DATA_DIR: dataDir,
+  // E2E exercises the app flows, not retrieval quality: skip the fastembed model
+  // download/load so a fresh CI runner starts instantly and works offline.
+  SB_MODELS_BACKEND: process.env.SB_MODELS_BACKEND || "deterministic",
   // The e2e suite runs many sequential logins from the same IP (127.0.0.1) with no
   // delay between specs; the production default (10/min, see config.py) is correct
   // for real traffic but is exactly the kind of budget a serial test run burns through

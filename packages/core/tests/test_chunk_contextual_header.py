@@ -41,3 +41,15 @@ def test_contextual_header_not_in_evidence_text() -> None:
     assert chunk.contextual_header == header
     assert "Document: Manual" not in chunk.text
     assert chunk.text == "Connect the cable."
+
+
+def test_unknown_revision_is_omitted_from_header() -> None:
+    header = build_contextual_header(
+        document_title="Manual", revision=None, heading_path=("Setup",)
+    )
+    assert header == "Document: Manual | Section: Setup"
+    result = chunk_document(
+        [SectionInput(section_id="s1", heading_path=("Setup",), paragraphs=("Go.",))],
+        document_title="Manual",
+    )
+    assert "Revision" not in result.children[0].contextual_header
