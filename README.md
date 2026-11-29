@@ -206,7 +206,7 @@ The current code and the target design are intentionally documented separately. 
 | Retrieval | BM25 over an in-memory index persisted to SQLite, followed by authorization, reranking, generation, and verification |
 | Dense embeddings | Deterministic SHA-256-derived, 32-dimensional vectors rather than a trained embedding model |
 | Reranker and verifier | Lightweight lexical implementations |
-| Parsing | `pypdf` for PDF and XML text extraction for DOCX, PPTX, XLSX, and ODT; no OCR or layout analysis |
+| Parsing | `pypdf` for PDF; standard-library structural parsers for DOCX, PPTX, XLSX, ODT, and HTML (headings, tables, captions, slide and page numbers); no OCR or layout analysis |
 | Vector database | Qdrant adapters exist, but the current Starter API path does not use them |
 | Language model | A real provider or compatible local endpoint supplied by the operator |
 

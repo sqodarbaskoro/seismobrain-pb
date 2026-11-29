@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- DOCX, PPTX, XLSX and ODT are parsed with the standard library into headings, paragraphs, captions and tables instead of one flattened paragraph per file. DOCX headings are detected by style name (localised style ids work) and pages come from Word's rendered page breaks when present. PPTX follows presentation order and includes speaker notes. XLSX sheets become tables. Malformed XML falls back to flat text; DTDs and oversized parts are refused.
+- HTML is parsed with `html.parser`: headings, paragraphs and tables, with scripts and styles skipped.
+- Markdown table rows form one table (the `|---|` separator is no longer indexed as text).
+- Starter ingest feeds tables to the table-aware chunker: row groups repeat the column header and carry the table caption in their contextual header; citations show the table reference.
+- Chunks carry the page span reported by the parser; citations render `pp.N-M` for chunks that cross pages. Fuzzy page alignment is kept only as a fallback.
+- Table row groups are also bounded by a token budget (whole rows only). The contextual header omits the revision when it is unknown (`chunker-v2`; reindex to apply).
+- Chat generation retries rate-limited or transient provider errors once with backoff, and skips a provider whose circuit breaker is open.
+
 ## [0.1.0] - 2026-09-19
 
 Initial public release.

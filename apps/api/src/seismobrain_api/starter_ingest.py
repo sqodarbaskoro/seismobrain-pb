@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-17
-Modified: 2026-09-18
-Version: 0.6.0
+Modified: 2026-11-29
+Version: 0.7.0
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -17,11 +17,12 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from seismobrain_api.document_text import extract_document_sections
+from seismobrain_api.document_text import extract_structured_document
 from seismobrain_api.search_index import IndexedHit
-from seismobrain_core.chunking import SectionInput, chunk_document
+from seismobrain_core.chunking import chunk_document
 from seismobrain_core.job_execution import ingestion_publication, ingestion_stage
 from seismobrain_ingest.jobs import INGEST_JOB_NAME
 from seismobrain_ingest.page_mapping import map_chunk_to_page
@@ -43,21 +44,27 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
         with ingestion_stage("PARSED") as counts:
             raw = container.object_store.get(object_key)
             title = filename.rsplit(".", 1)[0] or filename
+            document = extract_structured_document(filename, raw)
+            # Fallback only: PDF paragraphs already carry the page they came from.
             pages = extract_pdf_page_texts(raw) if filename.lower().endswith(".pdf") else []
-            sections = extract_document_sections(filename, raw)
             counts["pages"] = len(pages)
-            counts["sections"] = len(sections)
+            counts["sections"] = len(document.sections)
+            counts["tables"] = sum(1 for p in document.sections if p.table_ref)
         with ingestion_stage("CHUNKED") as counts:
+            # The header names the document by its file stem (what users see in
+            # citations) plus the title stored inside the file when it says more.
+            header_title = title
+            if document.title and document.title.casefold() != title.casefold():
+                header_title = f"{title} ({document.title})"
+            table_refs = {
+                p.section.section_id: p.table_ref for p in document.sections if p.table_ref
+            }
             chunk_result = chunk_document(
                 [
-                    SectionInput(
-                        section_id=f"s{index + 1}",
-                        heading_path=heading_path or (title,),
-                        paragraphs=tuple(paragraphs),
-                    )
-                    for index, (heading_path, paragraphs) in enumerate(sections)
+                    replace(p.section, heading_path=p.section.heading_path or (title,))
+                    for p in document.sections
                 ],
-                document_title=title,
+                document_title=header_title,
             )
             counts["chunks"] = len(chunk_result.children)
             hits: list[IndexedHit] = []
@@ -67,9 +74,26 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
                 # here), so a bare chunk_id collides across documents in the shared
                 # search index; namespace it with document_id to keep it globally unique.
                 chunk_id = f"{document_id}:{child.chunk_id}"
-                chunk_page = map_chunk_to_page(
-                    chunk_id=chunk_id, chunk_text=child.text, pages=pages
-                )
+                page, page_end = child.page_start, child.page_end
+                if page is None and pages:
+                    page = map_chunk_to_page(
+                        chunk_id=chunk_id, chunk_text=child.text, pages=pages
+                    ).page
+                    page_end = page
+                metadata: dict[str, object] = {
+                    "chunk_id": chunk_id,
+                    "title": title,
+                    "section_path": " / ".join(child.heading_path)
+                    if child.heading_path
+                    else "1",
+                    "page": page,
+                    "page_end": page_end,
+                    "chunk_type": child.chunk_type,
+                    "extraction_method": "digital",
+                    "evidence_label": evidence_label,
+                }
+                if child.section_id in table_refs:
+                    metadata["table_ref"] = table_refs[child.section_id]
                 hits.append(
                     IndexedHit(
                         document_id=document_id,
@@ -77,16 +101,7 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
                         text=f"{child.contextual_header}\n{child.text}".strip(),
                         collection_id=collection_id,
                         score=1.0,
-                        metadata={
-                            "chunk_id": chunk_id,
-                            "title": title,
-                            "section_path": " / ".join(child.heading_path)
-                            if child.heading_path
-                            else "1",
-                            "page": chunk_page.page,
-                            "extraction_method": "digital",
-                            "evidence_label": evidence_label,
-                        },
+                        metadata=metadata,
                     )
                 )
 

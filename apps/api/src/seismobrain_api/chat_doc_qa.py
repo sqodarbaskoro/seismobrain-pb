@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-17
-Modified: 2026-09-18
-Version: 0.3.0
+Modified: 2026-11-29
+Version: 0.4.0
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import partial
 
 from seismobrain_adapters.llm.strategies import (
     AnthropicProvider,
@@ -41,7 +42,8 @@ _ProviderStrategy = OpenAICompatibleProvider | AnthropicProvider | GeminiProvide
 def _provider_candidates(
     container: AppContainer,
 ) -> list[tuple[_ProviderStrategy, str, str]]:
-    """Newest providers first so a later working config beats an earlier dead one."""
+    """Newest providers first so a later working config beats an earlier dead one.
+    The third element is the provider's circuit-breaker key."""
     records = [
         p
         for p in container.admin_catalog.list_providers()
@@ -62,7 +64,7 @@ def _provider_candidates(
             api_key=api_key,
             transport=container.llm_transport,
         )
-        candidates.append((strategy, record.models[0], record.kind))
+        candidates.append((strategy, record.models[0], f"{record.id}:{record.models[0]}"))
     return candidates
 
 
@@ -141,14 +143,20 @@ def run_conversation_doc_qa(
         seed: int,
     ) -> LLMCompletion:
         last_error: Exception | None = None
-        for strategy, model_id, _kind in candidates:
+        for strategy, model_id, breaker_key in candidates:
+            # One backoff retry on rate limits / transient upstream errors; a provider
+            # that keeps failing is skipped (circuit open) instead of timing out again.
+            breaker = container.llm_breakers.get(breaker_key)
             try:
-                return strategy.complete(
-                    messages,
-                    model_id=model_id,
-                    temperature=temperature,
-                    seed=seed,
-                    max_tokens=max_tokens,
+                return breaker.call(
+                    partial(
+                        strategy.complete,
+                        messages,
+                        model_id=model_id,
+                        temperature=temperature,
+                        seed=seed,
+                        max_tokens=max_tokens,
+                    )
                 )
             except Exception as exc:  # noqa: BLE001 — try next configured provider
                 last_error = exc
@@ -171,7 +179,8 @@ def run_conversation_doc_qa(
             title=str(hit.metadata.get("title") or hit.document_id) if hit else item.chunk_id,
             section_path=str(hit.metadata.get("section_path") or "") if hit else "",
             page=(int(hit.metadata.get("page") or 0) or None) if hit else None,
-            table_ref=None,
+            page_end=(int(hit.metadata.get("page_end") or 0) or None) if hit else None,
+            table_ref=(str(hit.metadata.get("table_ref") or "") or None) if hit else None,
             extraction_method=(
                 str(hit.metadata.get("extraction_method") or "digital") if hit else "digital"
             ),
