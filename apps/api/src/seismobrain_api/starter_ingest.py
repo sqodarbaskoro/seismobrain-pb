@@ -20,17 +20,74 @@ from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from seismobrain_api.document_text import extract_structured_document
+from seismobrain_api.document_text import ExtractedDocument, extract_structured_document
 from seismobrain_api.search_index import IndexedHit
 from seismobrain_core.chunking import chunk_document
 from seismobrain_core.job_execution import ingestion_publication, ingestion_stage
 from seismobrain_ingest.jobs import INGEST_JOB_NAME
-from seismobrain_ingest.page_mapping import map_chunk_to_page
+from seismobrain_ingest.page_mapping import PageText, map_chunk_to_page
 from seismobrain_ingest.parsers_p0 import extract_pdf_page_texts
 
 if TYPE_CHECKING:
     from seismobrain_api.container import AppContainer
     from seismobrain_core.ports import JobQueue
+
+
+def build_hits(
+    *,
+    document_id: str,
+    collection_id: str,
+    title: str,
+    document: ExtractedDocument,
+    pages: list[PageText],
+) -> list[IndexedHit]:
+    """Chunk a parsed document into index entries (contextual header + chunk text)."""
+    # The header names the document by its file stem (what users see in citations)
+    # plus the title stored inside the file when it says more.
+    header_title = title
+    if document.title and document.title.casefold() != title.casefold():
+        header_title = f"{title} ({document.title})"
+    table_refs = {p.section.section_id: p.table_ref for p in document.sections if p.table_ref}
+    chunk_result = chunk_document(
+        [
+            replace(p.section, heading_path=p.section.heading_path or (title,))
+            for p in document.sections
+        ],
+        document_title=header_title,
+    )
+    hits: list[IndexedHit] = []
+    for index, child in enumerate(chunk_result.children):
+        # chunk_document() numbers chunks fresh per call (one call per document here),
+        # so a bare chunk_id collides across documents in the shared search index;
+        # namespace it with document_id to keep it globally unique.
+        chunk_id = f"{document_id}:{child.chunk_id}"
+        page, page_end = child.page_start, child.page_end
+        if page is None and pages:
+            page = map_chunk_to_page(chunk_id=chunk_id, chunk_text=child.text, pages=pages).page
+            page_end = page
+        metadata: dict[str, object] = {
+            "chunk_id": chunk_id,
+            "title": title,
+            "section_path": " / ".join(child.heading_path) if child.heading_path else "1",
+            "page": page,
+            "page_end": page_end,
+            "chunk_type": child.chunk_type,
+            "extraction_method": "digital",
+            "evidence_label": f"E{index + 1}",
+        }
+        if child.section_id in table_refs:
+            metadata["table_ref"] = table_refs[child.section_id]
+        hits.append(
+            IndexedHit(
+                document_id=document_id,
+                version_id=f"{document_id}:v1",
+                text=f"{child.contextual_header}\n{child.text}".strip(),
+                collection_id=collection_id,
+                score=1.0,
+                metadata=metadata,
+            )
+        )
+    return hits
 
 
 def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, object]], None]:
@@ -51,59 +108,14 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
             counts["sections"] = len(document.sections)
             counts["tables"] = sum(1 for p in document.sections if p.table_ref)
         with ingestion_stage("CHUNKED") as counts:
-            # The header names the document by its file stem (what users see in
-            # citations) plus the title stored inside the file when it says more.
-            header_title = title
-            if document.title and document.title.casefold() != title.casefold():
-                header_title = f"{title} ({document.title})"
-            table_refs = {
-                p.section.section_id: p.table_ref for p in document.sections if p.table_ref
-            }
-            chunk_result = chunk_document(
-                [
-                    replace(p.section, heading_path=p.section.heading_path or (title,))
-                    for p in document.sections
-                ],
-                document_title=header_title,
+            hits = build_hits(
+                document_id=document_id,
+                collection_id=collection_id,
+                title=title,
+                document=document,
+                pages=pages,
             )
-            counts["chunks"] = len(chunk_result.children)
-            hits: list[IndexedHit] = []
-            for index, child in enumerate(chunk_result.children):
-                evidence_label = f"E{index + 1}"
-                # chunk_document() numbers chunks fresh per call (one call per document
-                # here), so a bare chunk_id collides across documents in the shared
-                # search index; namespace it with document_id to keep it globally unique.
-                chunk_id = f"{document_id}:{child.chunk_id}"
-                page, page_end = child.page_start, child.page_end
-                if page is None and pages:
-                    page = map_chunk_to_page(
-                        chunk_id=chunk_id, chunk_text=child.text, pages=pages
-                    ).page
-                    page_end = page
-                metadata: dict[str, object] = {
-                    "chunk_id": chunk_id,
-                    "title": title,
-                    "section_path": " / ".join(child.heading_path)
-                    if child.heading_path
-                    else "1",
-                    "page": page,
-                    "page_end": page_end,
-                    "chunk_type": child.chunk_type,
-                    "extraction_method": "digital",
-                    "evidence_label": evidence_label,
-                }
-                if child.section_id in table_refs:
-                    metadata["table_ref"] = table_refs[child.section_id]
-                hits.append(
-                    IndexedHit(
-                        document_id=document_id,
-                        version_id=f"{document_id}:v1",
-                        text=f"{child.contextual_header}\n{child.text}".strip(),
-                        collection_id=collection_id,
-                        score=1.0,
-                        metadata=metadata,
-                    )
-                )
+            counts["chunks"] = len(hits)
 
         with ingestion_stage("INDEXED") as counts:
             with ingestion_publication():

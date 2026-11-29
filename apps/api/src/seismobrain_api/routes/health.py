@@ -39,4 +39,10 @@ def ready(request: Request) -> dict[str, object]:
         "models_service": "ok",
     }
     status = "ready" if all(value == "ok" for value in checks.values()) else "not_ready"
-    return {"status": status, "checks": checks}
+    # Informational, not a readiness check: without the models the service still
+    # answers, with keyword-only retrieval and lexical rerank.
+    # status() never triggers a model load, so a probe cannot block on a download.
+    status_fn = getattr(container.model_backend, "status", None)
+    dense = bool(status_fn()["dense"]) if callable(status_fn) else False
+    retrieval = "hybrid" if dense else "keyword_only"
+    return {"status": status, "checks": checks, "retrieval": retrieval}

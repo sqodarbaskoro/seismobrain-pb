@@ -48,6 +48,7 @@ from seismobrain_core.ports import (
     ObjectStore,
     RateLimiter,
 )
+from seismobrain_models.backends import DeterministicBackend, ModelBackend
 
 
 @dataclass(slots=True)
@@ -65,6 +66,9 @@ class AppContainer:
     llm_transport: JsonHttpTransport = field(default_factory=HttpxJsonTransport)
     # Per-provider circuit breakers shared by every chat request in this process.
     llm_breakers: BreakerRegistry = field(default_factory=BreakerRegistry)
+    # Embedding + rerank models. The deterministic default keeps tests and smoke
+    # runs offline; the Starter app wires the fastembed backend (see starter.py).
+    model_backend: ModelBackend = field(default_factory=DeterministicBackend)
     refresh_token_store: RefreshTokenStore = field(
         default_factory=InMemoryRefreshTokenStore
     )

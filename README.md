@@ -199,18 +199,21 @@ The domain package does not import web frameworks, databases, or network clients
 
 ## Implementation status
 
-The current code and the target design are intentionally documented separately. The Starter tier is suitable for local development and workflow testing, but its lightweight retrieval components should not be treated as a production quality benchmark.
+The current code and the target design are intentionally documented separately. The Starter tier is suitable for local development and small teams; its retrieval runs real (small, CPU-only) embedding and reranking models.
 
 | Area | Starter tier implementation |
 |---|---|
-| Retrieval | BM25 over an in-memory index persisted to SQLite, followed by authorization, reranking, generation, and verification |
-| Dense embeddings | Deterministic SHA-256-derived, 32-dimensional vectors rather than a trained embedding model |
-| Reranker and verifier | Lightweight lexical implementations |
+| Retrieval | BM25 and dense arms over an in-memory index persisted to SQLite, fused with weighted RRF; a cross-encoder reranks the top 50 and the best 20 go to generation and verification |
+| Dense embeddings | `BAAI/bge-small-en-v1.5` (384 dims) via fastembed / ONNX Runtime on CPU, no PyTorch; keyword-only fallback while the model is unavailable |
+| Reranker | Cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` via fastembed (~9 ms per candidate on a laptop-class CPU) |
+| Claim verifier | Lightweight lexical implementation |
 | Parsing | `pypdf` for PDF; standard-library structural parsers for DOCX, PPTX, XLSX, ODT, and HTML (headings, tables, captions, slide and page numbers); no OCR or layout analysis |
 | Vector database | Qdrant adapters exist, but the current Starter API path does not use them |
 | Language model | A real provider or compatible local endpoint supplied by the operator |
 
-Production deployments can replace the Starter tier's deterministic components through the existing adapters. Treat the table above as the current implementation status, not as a production quality benchmark.
+Model files (~150 MB) are downloaded once by `npm run setup` (or `npm run models:download`) into `data/models`. Until they load, ingestion and chat keep working with keyword-only retrieval and a lexical reranker; `GET /ready` reports `"retrieval": "hybrid"` or `"keyword_only"`. Documents indexed while the models were unavailable, or before this version, are embedded automatically once the models load.
+
+`npm run eval:retrieval` compares keyword-only, hybrid and reranked retrieval on a small labelled set (`eval/datasets/starter-retrieval-v1`); results are in [eval/results/starter-retrieval-v1.md](eval/results/starter-retrieval-v1.md). The set is small and was written together with its questions, so treat it as a comparison between configurations rather than a quality benchmark.
 
 ## Configuration
 
@@ -250,7 +253,12 @@ Run each `node -e ...` command separately and copy its output into `JWT_SECRET` 
 | `CHAT_RATE_LIMIT_PER_MIN` | `30` | Chat requests allowed per minute |
 | `UPLOAD_RATE_LIMIT_PER_HOUR` | `60` | Upload requests allowed per hour |
 | `UPLOAD_MAX_BYTES` | `209715200` | Maximum upload size, equal to 200 MiB |
-| `AIR_GAPPED` | `false` | Blocks outbound network access when enabled |
+| `AIR_GAPPED` | `false` | Blocks outbound network access when enabled; models are then loaded only from the local cache |
+| `SB_MODELS_BACKEND` | `fastembed` | `fastembed` for real embeddings and reranking, `deterministic` for offline tests (keyword-only retrieval) |
+| `SB_MODELS_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Any fastembed text-embedding model; changing it re-embeds existing chunks at startup |
+| `SB_MODELS_RERANK_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Any fastembed cross-encoder |
+| `SB_MODELS_CACHE_DIR` | `<SB_DATA_DIR>/models` | Where model files are stored |
+| `SB_MODELS_OFFLINE` | `false` | Never download models; use the cache only |
 
 See [.env.example](.env.example) for the complete list of settings used by local development, tests, and other deployment tiers.
 
@@ -313,6 +321,8 @@ Review the [runbooks](docs/runbooks/) and [sizing guide](docs/operations/sizing.
 | `npm test` | Run the repository test suite |
 | `npm run test:e2e` | Run Playwright end-to-end tests |
 | `npm run eval` | Run the offline evaluation runner against the golden dataset |
+| `npm run eval:retrieval` | Compare keyword-only, hybrid and reranked retrieval on the labelled Starter set |
+| `npm run models:download` | Download the embedding and reranker models (also run by `npm run setup`) |
 | `npm run sample:load` | Run the ingestion pipeline over the sample corpus as an offline smoke test (does not load documents into a running server) |
 
 Some adapter tests use Testcontainers and require a running Docker daemon.

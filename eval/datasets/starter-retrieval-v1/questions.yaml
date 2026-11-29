@@ -1,0 +1,44 @@
+# Starter retrieval benchmark v1. A question counts as retrieved when a chunk in the
+# top-k contains `answer` (case-insensitive) and comes from `doc`.
+# Types: paraphrase = little word overlap with the answer text; keyword = shares the
+# key terms; identifier = exact code / part number lookup.
+# Caveat: corpus and questions were written by the same author, so absolute numbers
+# are optimistic; use it to compare retrieval configurations, not as a quality claim.
+name: starter-retrieval-v1
+questions:
+- {id: p01, type: paraphrase, doc: vibrator_maintenance, answer: "250 bar", q: "How hard is the main pump on the vibe allowed to push?"}
+- {id: p02, type: paraphrase, doc: vibrator_maintenance, answer: "Water in the fuel", q: "Why do the injectors keep dying on our trucks?"}
+- {id: p03, type: paraphrase, doc: vibrator_maintenance, answer: "isolation airbags", q: "What stops the plate from losing contact with the soil?"}
+- {id: p04, type: paraphrase, doc: geophone_field_guide, answer: "within 10 degrees", q: "How far off upright can a sensor be before it stops reading properly?"}
+- {id: p05, type: paraphrase, doc: geophone_field_guide, answer: "dig down to moist soil", q: "Our ground is dry dunes, how should we put the receivers in?"}
+- {id: p06, type: paraphrase, doc: battery_power, answer: "below 0 C", q: "Can I top up a pack that has been sitting outside overnight in freezing weather?"}
+- {id: p07, type: paraphrase, doc: battery_power, answer: "half the runtime", q: "Will the field units last as long in winter?"}
+- {id: p08, type: paraphrase, doc: battery_power, answer: "never be transported by air", q: "Can a puffed up cell go on the plane back to base?"}
+- {id: p09, type: paraphrase, doc: recorder_troubleshooting, answer: "clear view of the sky", q: "A box lost its clock after we moved it, what do we do?"}
+- {id: p10, type: paraphrase, doc: recorder_troubleshooting, answer: "power line or a pump jack", q: "One line is constantly noisy, what is usually behind that?"}
+- {id: p11, type: paraphrase, doc: hse_procedures, answer: "45 minutes of work", q: "How long can people keep working in extreme temperatures before a break?"}
+- {id: p12, type: paraphrase, doc: hse_procedures, answer: "heat stroke", q: "Someone is dizzy, throwing up and dry skinned in the sun, how do we treat it?"}
+- {id: p13, type: paraphrase, doc: hse_procedures, answer: "30 minutes after the last thunder", q: "When can we go back out after a storm passes?"}
+- {id: p14, type: paraphrase, doc: survey_navigation, answer: "1.5 m", q: "How close to the planned spot does a pegged point have to be?"}
+- {id: p15, type: paraphrase, doc: survey_navigation, answer: "better than 3 cm", q: "When is a GNSS position good enough to accept?"}
+- {id: k01, type: keyword, doc: vibrator_maintenance, answer: "every 500 engine hours", q: "When should the hydraulic return filter element be replaced?"}
+- {id: k02, type: keyword, doc: vibrator_maintenance, answer: "every 250 hours", q: "How often is the engine oil changed?"}
+- {id: k03, type: keyword, doc: vibrator_maintenance, answer: "80 C", q: "What is the maximum hydraulic oil temperature?"}
+- {id: k04, type: keyword, doc: geophone_field_guide, answer: "25 m", q: "What is the receiver spacing along the receiver line?"}
+- {id: k05, type: keyword, doc: geophone_field_guide, answer: "1000 ohm", q: "What resistance should a six-element geophone string have?"}
+- {id: k06, type: keyword, doc: battery_power, answer: "four hours", q: "How long does charging a fully discharged battery take?"}
+- {id: k07, type: keyword, doc: battery_power, answer: "30 percent state of charge", q: "At what state of charge are lithium batteries shipped?"}
+- {id: k08, type: keyword, doc: recorder_troubleshooting, answer: "1 microsecond", q: "How accurately must units be synchronised to GPS time?"}
+- {id: k09, type: keyword, doc: recorder_troubleshooting, answer: "50 microvolts", q: "What RMS noise level flags a trace on the quality control display?"}
+- {id: k10, type: keyword, doc: hse_procedures, answer: "within 10 m", q: "How close may people stand to a vibrator truck while it is sweeping?"}
+- {id: k11, type: keyword, doc: hse_procedures, answer: "every two hours", q: "How often do drivers check in by radio during journey management?"}
+- {id: k12, type: keyword, doc: survey_navigation, answer: "UTM zone 38N", q: "Which UTM zone are positions projected to?"}
+- {id: k13, type: keyword, doc: survey_navigation, answer: "SPS format", q: "In what format is the daily postplot delivered?"}
+- {id: i01, type: identifier, doc: recorder_troubleshooting, answer: "Time sync lost", q: "E-204"}
+- {id: i02, type: identifier, doc: recorder_troubleshooting, answer: "Disk nearly full", q: "What does E-317 mean?"}
+- {id: i03, type: identifier, doc: recorder_troubleshooting, answer: "Sweep similarity too low", q: "error E-508"}
+- {id: i04, type: identifier, doc: vibrator_maintenance, answer: "HF-2210", q: "HF-2210 filter"}
+- {id: i05, type: identifier, doc: battery_power, answer: "CH-12", q: "CH-12 charger amber light"}
+- {id: i06, type: identifier, doc: hse_procedures, answer: "IR-7", q: "IR-7 form"}
+- {id: i07, type: identifier, doc: survey_navigation, answer: "SK-07", q: "skip code SK-07"}
+- {id: i08, type: identifier, doc: survey_navigation, answer: "EGM2008", q: "EGM2008"}

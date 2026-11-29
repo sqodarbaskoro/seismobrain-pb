@@ -25,4 +25,11 @@ router = APIRouter(prefix="/api/v1/admin", tags=["admin-config"])
 def effective_config(request: Request) -> dict[str, object]:
     require_admin(request)
     container = request.app.state.container
-    return build_effective_config(container.settings)
+    config = build_effective_config(container.settings)
+    status = getattr(container.model_backend, "status", None)
+    config["models"] = (
+        status()
+        if callable(status)
+        else {"backend": container.model_backend.name, "dense": False}
+    )
+    return config

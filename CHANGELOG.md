@@ -4,7 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Real embeddings and reranking on CPU via fastembed (ONNX Runtime, no PyTorch): `BAAI/bge-small-en-v1.5` and the `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder, ~150 MB of model files downloaded by `npm run setup` / `npm run models:download` into `data/models`.
+- Hybrid Starter retrieval: BM25 and dense arms over the same ACL-scoped chunks, fused with weighted RRF. Chat reranks the top 50 fused candidates and sends the best 20 to the model.
+- Vectors persist next to chunks in `search_index.db`, tagged with the embedding model. Chunks without a vector for the current model (older installs, a changed model, or ingest while models were unavailable) are embedded automatically once the models load.
+- `npm run eval:retrieval` and `eval/datasets/starter-retrieval-v1`: compares keyword-only, hybrid and reranked retrieval (see `eval/results/starter-retrieval-v1.md`).
+- `GET /ready` reports `retrieval: hybrid | keyword_only`; the admin effective-config shows model status.
+
 ### Changed
+- If the models cannot load (no network on first start, air-gapped without the files), ingestion and chat keep working with keyword-only retrieval and lexical rerank, and the load is retried in the background. `AIR_GAPPED=true` loads models from the local cache only.
+- The Starter search index no longer re-reads the whole SQLite table on every query; it reloads only when another writer changed it, and caches BM25 token counts.
 - DOCX, PPTX, XLSX and ODT are parsed with the standard library into headings, paragraphs, captions and tables instead of one flattened paragraph per file. DOCX headings are detected by style name (localised style ids work) and pages come from Word's rendered page breaks when present. PPTX follows presentation order and includes speaker notes. XLSX sheets become tables. Malformed XML falls back to flat text; DTDs and oversized parts are refused.
 - HTML is parsed with `html.parser`: headings, paragraphs and tables, with scripts and styles skipped.
 - Markdown table rows form one table (the `|---|` separator is no longer indexed as text).

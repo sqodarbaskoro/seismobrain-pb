@@ -127,3 +127,63 @@ def test_rerank_promotes_the_phrase_match_to_e1(
     assert result.citations
     assert result.citations[0].evidence_id == "E1"
     assert result.citations[0].title == "Ch03_Data_Prep"
+
+
+class _MarkerReranker:
+    """Cross-encoder stand-in: scores the chunk containing the marker highest."""
+
+    name = "fake:reranker"
+    supports_dense = False
+
+    def __init__(self, marker: str) -> None:
+        self.marker = marker
+        self.pool_sizes: list[int] = []
+
+    def embed_passages(self, texts: list[str]) -> list[list[float]]:
+        return [[0.0] for _ in texts]
+
+    def embed_query(self, text: str) -> list[float]:
+        return [0.0]
+
+    def rerank_scores(self, query: str, documents: list[str]) -> list[float]:
+        self.pool_sizes.append(len(documents))
+        return [10.0 if self.marker in d else 0.0 for d in documents]
+
+
+def test_reranker_sees_a_deeper_pool_than_the_llm_and_can_promote_from_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    container = _build_container(tmp_path, monkeypatch)
+    # 30 strong BM25 matches push the answer chunk well below position 20.
+    for i in range(30):
+        container.search_index.add(
+            IndexedHit(
+                document_id=f"noise-{i}",
+                version_id=f"noise-{i}:v1",
+                text=_BM25_WINNER_TEXT,
+                collection_id="ops",
+                score=1.0,
+                metadata={"title": f"Noise_{i}", "chunk_id": f"noise-{i}"},
+            )
+        )
+    answer = "Flange bolts: tighten to 40 Nm in a star pattern (procedure 4.2)."
+    container.search_index.add(
+        IndexedHit(
+            document_id="answer",
+            version_id="answer:v1",
+            text=answer,
+            collection_id="ops",
+            score=1.0,
+            metadata={"title": "Ch04_Torque", "chunk_id": "answer"},
+        )
+    )
+    ranked = container.search_index.query(text=_QUESTION, collection_ids=["ops"])
+    assert [h.document_id for h in ranked].index("answer") >= 20
+
+    reranker = _MarkerReranker(marker="star pattern")
+    container.model_backend = reranker
+    result = run_conversation_doc_qa(container, question=_QUESTION, collection_ids=["ops"])
+
+    assert reranker.pool_sizes == [33]
+    assert result.citations
+    assert result.citations[0].title == "Ch04_Torque"
