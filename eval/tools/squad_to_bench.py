@@ -14,7 +14,10 @@ SQuAD is CC BY-SA 4.0, so it is not committed here. To reproduce:
 
     curl -L -o validation.parquet \\
       https://huggingface.co/datasets/rajpurkar/squad/resolve/main/plain_text/validation-00000-of-00001.parquet
-    uv run --with pyarrow python eval/tools/squad_to_bench.py validation.parquet /tmp/squad-bench
+    curl -L -o v2_validation.parquet \\
+      https://huggingface.co/datasets/rajpurkar/squad_v2/resolve/main/squad_v2/validation-00000-of-00001.parquet
+    uv run --with pyarrow python eval/tools/squad_to_bench.py validation.parquet /tmp/squad-bench \\
+      --v2-parquet v2_validation.parquet
     npm run eval:retrieval -- --dataset /tmp/squad-bench --chunk-sizes 50,100,150,200,300
 
 Each selected Wikipedia article becomes one Markdown document (paragraphs joined, no
@@ -42,6 +45,12 @@ def main() -> int:
     parser.add_argument("--articles", type=int, default=12)
     parser.add_argument("--questions", type=int, default=150)
     parser.add_argument("--seed", type=int, default=7)
+    parser.add_argument(
+        "--v2-parquet",
+        type=Path,
+        help="SQuAD v2 dev parquet: adds its unanswerable questions for the chosen articles",
+    )
+    parser.add_argument("--unanswerable", type=int, default=150)
     args = parser.parse_args()
 
     rows = pq.read_table(args.parquet).to_pylist()
@@ -75,12 +84,29 @@ def main() -> int:
                 )
     rng.shuffle(kept)
     kept = sorted(kept[: args.questions], key=lambda q: (q["doc"], q["id"]))
+    if args.v2_parquet:
+        # SQuAD 2.0 unanswerable questions: written by crowdworkers to look like
+        # answerable ones about the same article, so they are hard negatives for
+        # an answerability gate.
+        stems = {t: re.sub(r"[^A-Za-z0-9]+", "_", t).strip("_").lower() for t in chosen}
+        negatives = [
+            {"id": row["id"], "type": "unanswerable", "doc": stems[row["title"]],
+             "answer": "", "q": row["question"]}
+            for row in pq.read_table(args.v2_parquet).to_pylist()
+            if row["title"] in stems and not row["answers"]["text"]
+        ]
+        rng.shuffle(negatives)
+        kept += sorted(negatives[: args.unanswerable], key=lambda q: (q["doc"], q["id"]))
     (args.out / "questions.yaml").write_text(
         yaml.safe_dump({"name": "squad-v1.1-dev-subset", "questions": kept}, sort_keys=False),
         encoding="utf-8",
     )
     words = sum(len(p.split()) for t in chosen for p in paragraphs[t])
-    print(f"{len(chosen)} articles, {words} words, {len(kept)} questions -> {args.out}")
+    negative_count = sum(1 for q in kept if q["type"] == "unanswerable")
+    print(
+        f"{len(chosen)} articles, {words} words, {len(kept) - negative_count} answerable + "
+        f"{negative_count} unanswerable questions -> {args.out}"
+    )
     return 0
 
 

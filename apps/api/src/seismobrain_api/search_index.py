@@ -163,6 +163,9 @@ class InMemorySearchIndex:
     _matrix_model: str | None = field(default=None, init=False, repr=False)
     _matrix_rows: NDArray[np.bool_] | None = field(default=None, init=False, repr=False)
     _generation: int = field(default=-1, init=False, repr=False)
+    _query_cache: dict[tuple[str, str], NDArray[np.float32]] = field(
+        default_factory=dict, init=False, repr=False
+    )
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -444,7 +447,7 @@ class InMemorySearchIndex:
         if stacked is None:
             return []
         matrix, rows = stacked
-        query = np.asarray(embedder.embed_query(text), dtype=np.float32)
+        query = self._query_vector(embedder, text)
         if query.shape[0] != matrix.shape[1]:
             return []
         candidates = np.asarray([i for i in scoped if rows[i]], dtype=np.int64)
@@ -455,6 +458,29 @@ class InMemorySearchIndex:
         top = np.argpartition(-scores, depth - 1)[:depth]
         top = top[np.argsort(-scores[top], kind="stable")]
         return [(int(candidates[j]), float(scores[j])) for j in top]
+
+    def _query_vector(self, embedder: Embedder, text: str) -> NDArray[np.float32]:
+        """Query embeddings are cached briefly: chat embeds the same question for the
+        dense arm and again for the answerability gate."""
+        key = (embedder.name, text)
+        vector = self._query_cache.get(key)
+        if vector is None:
+            vector = np.asarray(embedder.embed_query(text), dtype=np.float32)
+            if len(self._query_cache) >= 64:
+                self._query_cache.pop(next(iter(self._query_cache)))
+            self._query_cache[key] = vector
+        return vector
+
+    def top_dense_similarity(
+        self, text: str, *, collection_ids: list[str] | None = None
+    ) -> float | None:
+        """Highest cosine similarity between the query and any in-scope chunk, or None
+        when there is no dense arm (no embedder, fallback backend, nothing embedded)."""
+        with self._lock:
+            self._reload_if_changed()
+            scoped = self._scoped(collection_ids=collection_ids, filters=None)
+            dense = self._dense_arm(text, scoped) if scoped else []
+            return dense[0][1] if dense else None
 
     def query(
         self,

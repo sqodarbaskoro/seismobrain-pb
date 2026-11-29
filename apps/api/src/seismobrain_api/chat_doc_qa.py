@@ -26,6 +26,7 @@ from seismobrain_adapters.models.in_process import InProcessModelGateway
 from seismobrain_api.container import AppContainer
 from seismobrain_api.provider_test import build_strategy
 from seismobrain_api.search_index import IndexedHit
+from seismobrain_core.answerability import SemanticGateInput
 from seismobrain_core.citation_renderer import CitationMetadata
 from seismobrain_core.context_builder import EvidenceItem, build_context
 from seismobrain_core.doc_qa import DEFAULT_MAX_CONTEXT_TOKENS, DocQaResult, run_doc_qa
@@ -208,4 +209,19 @@ def run_conversation_doc_qa(
         # Must match the build_context() call above — that's what keeps
         # citation_meta's E-labels aligned with the ones run_doc_qa assigns.
         max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,
+        semantic_gate=_semantic_gate(container, question, collection_ids),
     )
+
+
+def _semantic_gate(
+    container: AppContainer, question: str, collection_ids: list[str] | None
+) -> SemanticGateInput | None:
+    """Similarity of the closest in-scope chunk, when the active embedding model has a
+    calibrated gate threshold; None leaves the word-overlap gate in charge."""
+    min_similarity = getattr(container.model_backend, "answerability_min_similarity", None)
+    if min_similarity is None:
+        return None
+    top = container.search_index.top_dense_similarity(question, collection_ids=collection_ids)
+    if top is None:
+        return None
+    return SemanticGateInput(top_similarity=top, min_similarity=float(min_similarity))

@@ -49,3 +49,24 @@ questions:
 - {id: l05, type: paraphrase, doc: crew_operations_handbook, answer: "away for more than 60 days", q: "Do I need to redo the safety induction after a long break at home?"}
 - {id: l06, type: paraphrase, doc: crew_operations_handbook, answer: "within 90 minutes in daylight", q: "How fast can an injured person be flown out of camp?"}
 - {id: l07, type: keyword, doc: crew_operations_handbook, answer: "oily waste is returned to the supplier", q: "What happens to oily waste?"}
+# Unanswerable: on-topic for the corpus, but the documents do not contain the answer.
+- {id: u01, type: unanswerable, doc: vibrator_maintenance, answer: "", q: "What is the warranty period for the VX-90 truck?"}
+- {id: u02, type: unanswerable, doc: vibrator_maintenance, answer: "", q: "What tyre pressure should the vibrator truck run on sand?"}
+- {id: u03, type: unanswerable, doc: vibrator_maintenance, answer: "", q: "Which hydraulic oil grade does the VX-90 use?"}
+- {id: u04, type: unanswerable, doc: vibrator_maintenance, answer: "", q: "How often must the transmission fluid be replaced?"}
+- {id: u05, type: unanswerable, doc: geophone_field_guide, answer: "", q: "What is the damping factor of the geophone element?"}
+- {id: u06, type: unanswerable, doc: geophone_field_guide, answer: "", q: "What is the minimum burial depth for geophones in frozen ground?"}
+- {id: u07, type: unanswerable, doc: geophone_field_guide, answer: "", q: "Who manufactures the geophones used on the crew?"}
+- {id: u08, type: unanswerable, doc: battery_power, answer: "", q: "How many charge cycles does a LiFePO4 battery last before replacement?"}
+- {id: u09, type: unanswerable, doc: battery_power, answer: "", q: "What is the purchase price of a field battery?"}
+- {id: u10, type: unanswerable, doc: battery_power, answer: "", q: "Can solar panels be used to charge the field units?"}
+- {id: u11, type: unanswerable, doc: recorder_troubleshooting, answer: "", q: "What does error code E-612 mean?"}
+- {id: u12, type: unanswerable, doc: recorder_troubleshooting, answer: "", q: "What is the storage capacity of a data disk?"}
+- {id: u13, type: unanswerable, doc: recorder_troubleshooting, answer: "", q: "Which recording software version is installed on the recorder?"}
+- {id: u14, type: unanswerable, doc: hse_procedures, answer: "", q: "What is the speed limit for crew vehicles on gravel roads?"}
+- {id: u15, type: unanswerable, doc: hse_procedures, answer: "", q: "What personal protective equipment is required for line crews?"}
+- {id: u16, type: unanswerable, doc: hse_procedures, answer: "", q: "How is a snake bite treated in the field?"}
+- {id: u17, type: unanswerable, doc: survey_navigation, answer: "", q: "What is the maximum allowed distance between source points?"}
+- {id: u18, type: unanswerable, doc: survey_navigation, answer: "", q: "Which brand of RTK rover does the survey team use?"}
+- {id: u19, type: unanswerable, doc: crew_operations_handbook, answer: "", q: "How much is the daily field allowance for national staff?"}
+- {id: u20, type: unanswerable, doc: crew_operations_handbook, answer: "", q: "How many vibrator trucks does the crew operate?"}

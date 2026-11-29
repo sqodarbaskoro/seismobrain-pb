@@ -51,6 +51,9 @@ class ModelsSettings(BaseSettings):
     threads: int | None = None
     # Never download; model files must already be in cache_dir (air-gapped).
     offline: bool = False
+    # Answerability gate: minimum similarity between a question and its closest
+    # chunk. Unset: the calibrated value for the embedding model, if known.
+    gate_min_similarity: float | None = None
 
 
 def build_backend(
@@ -70,6 +73,7 @@ def build_backend(
             cache_dir=cache_dir,
             threads=cfg.threads,
             offline=cfg.offline or air_gapped,
+            gate_min_similarity=cfg.gate_min_similarity,
         ),
         fallback=DeterministicBackend(dim=cfg.embed_dim),
     )

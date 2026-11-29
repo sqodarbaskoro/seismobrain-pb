@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from seismobrain_core.answerability import (
     EvidenceSnippet,
+    SemanticGateInput,
     heuristic_answerability,
 )
 
@@ -48,4 +49,35 @@ def test_inventory_question_with_scoped_evidence_is_answerable() -> None:
         [EvidenceSnippet("Torque for flange P2/94 is 40 Nm.", 1.0)],
     )
     assert decision.answerable is True
+    assert decision.reason == "scoped_inventory"
+
+
+_PUMP = [EvidenceSnippet("Maximum discharge pressure of the pump is 250 bar.", 1.0)]
+
+
+def test_semantic_gate_accepts_a_paraphrase_word_overlap_refuses() -> None:
+    question = "How hard can the vibe push?"
+    assert not heuristic_answerability(question, _PUMP).answerable
+    decision = heuristic_answerability(
+        question, _PUMP, semantic=SemanticGateInput(top_similarity=0.66, min_similarity=0.6)
+    )
+    assert decision.answerable is True
+    assert decision.reason == "semantic_match"
+
+
+def test_semantic_gate_refuses_off_topic_despite_shared_words() -> None:
+    question = "What pressure should my bike tyres have?"
+    decision = heuristic_answerability(
+        question, _PUMP, semantic=SemanticGateInput(top_similarity=0.41, min_similarity=0.6)
+    )
+    assert decision.answerable is False
+    assert decision.reason == "low_similarity"
+
+
+def test_inventory_question_passes_the_semantic_gate_too() -> None:
+    decision = heuristic_answerability(
+        "What's in my documents?",
+        _PUMP,
+        semantic=SemanticGateInput(top_similarity=0.2, min_similarity=0.6),
+    )
     assert decision.reason == "scoped_inventory"

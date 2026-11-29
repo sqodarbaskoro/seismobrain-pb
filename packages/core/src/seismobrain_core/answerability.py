@@ -109,14 +109,35 @@ def _content_tokens(text: str) -> set[str]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class SemanticGateInput:
+    """Embedding similarity between the question and the closest in-scope chunk, with
+    the threshold calibrated for the embedding model that produced it."""
+
+    top_similarity: float
+    min_similarity: float
+
+
 def heuristic_answerability(
     query: str,
     evidence: Sequence[EvidenceSnippet],
     *,
     min_overlap: float = 0.25,
     min_relevance: float = 0.1,
+    semantic: SemanticGateInput | None = None,
 ) -> GateDecision:
-    """Decide whether selected evidence can answer; no raw similarity threshold alone."""
+    """Decide whether retrieval found anything worth sending to the model.
+
+    With `semantic` (a calibrated embedding model is available) the gate only refuses
+    questions no in-scope chunk is semantically close to — clearly off-topic requests.
+    It deliberately does not try to catch on-topic questions the documents happen not
+    to answer: no retrieval score separates those from answerable ones (see
+    eval/results/answerability-gate-v1.md). The model's INSUFFICIENT_EVIDENCE reply
+    and sentence verification handle them.
+
+    Without it, falls back to word overlap between question and evidence, which also
+    refuses answerable questions phrased in different words than the documents.
+    """
     if not evidence:
         return GateDecision(answerable=False, reason="no_evidence")
     q_tokens = _content_tokens(query)
@@ -124,6 +145,10 @@ def heuristic_answerability(
     # left after stopword stripping — allow generation over the scoped evidence.
     if not q_tokens:
         return GateDecision(answerable=True, reason="scoped_inventory")
+    if semantic is not None:
+        if semantic.top_similarity >= semantic.min_similarity:
+            return GateDecision(answerable=True, reason="semantic_match")
+        return GateDecision(answerable=False, reason="low_similarity")
     best_overlap = 0.0
     best_rel = 0.0
     for item in evidence:

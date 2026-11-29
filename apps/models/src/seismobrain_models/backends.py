@@ -41,6 +41,14 @@ _log = logging.getLogger(__name__)
 DEFAULT_EMBED_MODEL = "BAAI/bge-small-en-v1.5"
 DEFAULT_RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
 
+# Minimum question-to-closest-chunk cosine similarity for the answerability gate,
+# per embedding model (scales differ between models). Calibrated in
+# eval/results/answerability-gate-v1.md; models without an entry fall back to the
+# word-overlap gate unless SB_MODELS_GATE_MIN_SIMILARITY is set.
+GATE_MIN_SIMILARITY: dict[str, float] = {
+    DEFAULT_EMBED_MODEL: 0.55,
+}
+
 
 class ModelBackend(Protocol):
     @property
@@ -101,6 +109,7 @@ class FastEmbedBackend:
     # Air-gapped: never reach the network; model files must already be in cache_dir.
     offline: bool = False
     batch_size: int = 32
+    gate_min_similarity: float | None = None
     _embedder: Any = field(default=None, init=False, repr=False)
     _reranker: Any = field(default=None, init=False, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False, repr=False)
@@ -112,6 +121,12 @@ class FastEmbedBackend:
     @property
     def supports_dense(self) -> bool:
         return True
+
+    @property
+    def answerability_min_similarity(self) -> float | None:
+        if self.gate_min_similarity is not None:
+            return self.gate_min_similarity
+        return GATE_MIN_SIMILARITY.get(self.embed_model)
 
     def _kwargs(self) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"threads": self.threads}
@@ -247,6 +262,11 @@ class ResilientBackend:
                 target=self._retry_in_background, name="model-retry", daemon=True
             ).start()
         return self.fallback
+
+    @property
+    def answerability_min_similarity(self) -> float | None:
+        """Only while the primary models serve: fallback vectors carry no meaning."""
+        return self.primary.answerability_min_similarity if self._ready else None
 
     def warm_up(self) -> None:
         """Load now (blocking); after an earlier failure, try again immediately."""

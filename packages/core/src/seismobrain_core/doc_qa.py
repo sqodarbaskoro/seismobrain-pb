@@ -18,7 +18,11 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from seismobrain_core.answerability import EvidenceSnippet, heuristic_answerability
+from seismobrain_core.answerability import (
+    EvidenceSnippet,
+    SemanticGateInput,
+    heuristic_answerability,
+)
 from seismobrain_core.citation_renderer import CitationMetadata, RenderedCitation, render_citations
 from seismobrain_core.context_builder import EvidenceItem, build_context
 from seismobrain_core.generation_params import generation_params_for_mode
@@ -97,6 +101,7 @@ def run_doc_qa(
     mode: GroundingMode = GroundingMode.BALANCED,
     max_context_tokens: int = DEFAULT_MAX_CONTEXT_TOKENS,
     history_summary: str = "",
+    semantic_gate: SemanticGateInput | None = None,
 ) -> DocQaResult:
     """route → retrieve → guard → rerank → gate → context → generate → verify → render."""
     decision = route_query(question)
@@ -125,8 +130,16 @@ def run_doc_qa(
     gate = heuristic_answerability(
         question,
         [EvidenceSnippet(text=e.text, relevance=e.relevance) for e in ranked],
+        semantic=semantic_gate,
     )
     if not gate.answerable:
+        if semantic_gate is not None:
+            _logger.info(
+                "doc_qa gate %s top_similarity=%.3f min=%.3f",
+                gate.reason,
+                semantic_gate.top_similarity,
+                semantic_gate.min_similarity,
+            )
         _log_refusal_diagnostics(question, ranked, citation_meta)
         return DocQaResult(
             route=decision,

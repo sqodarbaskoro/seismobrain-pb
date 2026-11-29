@@ -126,3 +126,21 @@ def test_on_ready_callbacks_run_without_the_backend_lock() -> None:
     backend.warm_up()
     assert seen == [True]
     backend._lock.release()  # noqa: SLF001
+
+
+def test_gate_threshold_is_known_for_default_model_and_only_while_serving() -> None:
+    assert FastEmbedBackend().answerability_min_similarity == backends.GATE_MIN_SIMILARITY[
+        backends.DEFAULT_EMBED_MODEL
+    ]
+    assert FastEmbedBackend(embed_model="other/model").answerability_min_similarity is None
+    assert (
+        FastEmbedBackend(embed_model="other/model", gate_min_similarity=0.7)
+        .answerability_min_similarity
+        == 0.7
+    )
+
+    failing = ResilientBackend(primary=_FlakyPrimary(failures=1), retry_seconds=3600)
+    failing.warm_up()
+    # The fallback's hash vectors carry no meaning: no semantic gate while it serves.
+    assert failing.answerability_min_similarity is None
+    assert not hasattr(DeterministicBackend(), "answerability_min_similarity")
