@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-17
-Version: 0.2.0
+Modified: 2027-01-01
+Version: 0.2.1
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -18,7 +18,7 @@ from typing import Any, cast
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from seismobrain_api.auth.deps import require_admin
+from seismobrain_api.auth.deps import require_admin, resolve_principal
 from seismobrain_api.container import AppContainer
 from seismobrain_api.custom_metadata import CustomFieldSchema
 
@@ -80,6 +80,7 @@ def review_metadata(body: ReviewBody, request: Request) -> dict[str, Any]:
 
 @router.post("/feedback", status_code=201)
 def create_feedback(body: FeedbackBody, request: Request) -> dict[str, Any]:
+    resolve_principal(request)
     container = _container(request)
     item = container.feedback.add(
         message_id=body.message_id,
@@ -100,7 +101,7 @@ def create_feedback(body: FeedbackBody, request: Request) -> dict[str, Any]:
 
 @router.post("/feedback/{feedback_id}/promote")
 def promote_feedback(feedback_id: str, request: Request) -> dict[str, Any]:
-    actor = request.headers.get("X-User-Id") or "curator"
+    actor = resolve_principal(request).user_id
     try:
         return _container(request).feedback.promote(feedback_id, actor=actor)
     except KeyError as exc:

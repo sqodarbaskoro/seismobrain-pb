@@ -22,3 +22,9 @@ def _deterministic_models(monkeypatch: pytest.MonkeyPatch) -> None:
     # fastembed models in a background thread. Tests that need real-model behaviour
     # inject a backend explicitly.
     monkeypatch.setenv("SB_MODELS_BACKEND", "deterministic")
+
+
+@pytest.fixture(autouse=True)
+def _test_client_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    # TestClient sends "Host: testserver", which the host check would reject.
+    monkeypatch.setenv("ALLOWED_HOSTS", "testserver")

@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-16
-Version: 0.1.0
+Modified: 2027-01-01
+Version: 0.1.1
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -51,6 +51,7 @@ class Settings(BaseSettings):
     upload_max_bytes: int = Field(
         default=200 * 1024 * 1024, alias="UPLOAD_MAX_BYTES", ge=1
     )
+    allowed_hosts: str = Field(default="", alias="ALLOWED_HOSTS")
     air_gapped: bool = Field(default=False, alias="AIR_GAPPED")
 
     @field_validator("jwt_secret", "master_key")

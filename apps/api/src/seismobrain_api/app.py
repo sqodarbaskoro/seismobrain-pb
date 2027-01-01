@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-17
-Version: 0.3.1
+Modified: 2027-01-01
+Version: 0.3.2
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -18,7 +18,9 @@ from fastapi.openapi.utils import get_openapi
 from fastapi.responses import JSONResponse
 
 from seismobrain_api.air_gapped import assert_air_gapped_startup
+from seismobrain_api.auth.deps import require_admin
 from seismobrain_api.container import AppContainer
+from seismobrain_api.host_check import HostCheckMiddleware, allowed_hosts
 from seismobrain_api.routes import (
     admin_analytics,
     admin_audit,
@@ -128,6 +130,7 @@ def create_app(container: AppContainer) -> FastAPI:
     )
     app.state.container = container
     warn_if_starter_exposed(container.settings)
+    app.add_middleware(HostCheckMiddleware, hosts=allowed_hosts(container.settings))
     app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(health.router)
     app.include_router(metrics_routes.router)
@@ -160,8 +163,10 @@ def create_app(container: AppContainer) -> FastAPI:
 
         @app.get("/openapi.json", include_in_schema=False)
         def openapi_json(request: Request) -> JSONResponse:
-            if request.headers.get("X-System-Role") != "system_admin":
-                raise HTTPException(status_code=403, detail="admin only")
+            try:
+                require_admin(request)
+            except HTTPException as exc:
+                raise HTTPException(status_code=403, detail="admin only") from exc
             return JSONResponse(
                 get_openapi(
                     title=app.title,

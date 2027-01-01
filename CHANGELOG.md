@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Security
+- Requests with an unexpected `Host` header are rejected (DNS rebinding). If you reach the service by another name or LAN address, set `PUBLIC_URL` or `ALLOWED_HOSTS`.
+- Posting and promoting feedback now require login.
+- Updated npm dependencies with published advisories, including `react-router-dom` 7.18.8.
+
+### Fixed
+- The audit log, search, export, resource and traffic routes accept login tokens.
+
 ### Added
 - Real embeddings and reranking on CPU via fastembed (ONNX Runtime, no PyTorch): `BAAI/bge-small-en-v1.5` and the `Xenova/ms-marco-MiniLM-L-6-v2` cross-encoder, ~150 MB of model files downloaded by `npm run setup` / `npm run models:download` into `data/models`.
 - Hybrid Starter retrieval: BM25 and dense arms over the same ACL-scoped chunks, fused with weighted RRF. Chat reranks the top 50 fused candidates and sends the best 20 to the model.

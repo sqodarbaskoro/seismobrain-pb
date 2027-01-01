@@ -4,8 +4,8 @@
 # Contact: sqodarbaskoro@gmail.com
 # LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 # Created: 2026-09-16
-# Modified: 2026-09-19
-# Version: 0.2.5
+# Modified: 2027-01-01
+# Version: 0.2.6
 # Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 name: ci
@@ -82,10 +82,12 @@ jobs:
       - name: pip-audit
         # Bare `pip-audit` audits the runner system Python. Export the locked
         # project deps and audit that requirements file instead.
+        # CVE-2026-137940 (pillow ImageMath crash) is ignored: no fixed release yet and
+        # nothing here calls ImageMath. Remove the flag once pillow ships a fix.
         run: |
           uv run pip install pip-audit
           uv export --frozen --no-emit-workspace -o /tmp/sb-requirements.txt
-          uv run pip-audit --disable-pip --require-hashes -r /tmp/sb-requirements.txt
+          uv run pip-audit --disable-pip --require-hashes -r /tmp/sb-requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: Generate SBOM with Syft
         uses: anchore/sbom-action@v0

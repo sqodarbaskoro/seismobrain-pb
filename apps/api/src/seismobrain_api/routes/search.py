@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-16
-Version: 0.1.0
+Modified: 2027-01-01
+Version: 0.1.1
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -15,8 +15,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
+
+from seismobrain_api.auth.deps import resolve_principal
 
 router = APIRouter(prefix="/api/v1", tags=["search"])
 
@@ -33,9 +35,7 @@ def _container(request: Request) -> Any:
 
 @router.post("/search")
 def search(body: SearchRequest, request: Request) -> dict[str, object]:
-    user_id = request.headers.get("X-User-Id")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="authentication required")
+    user_id = resolve_principal(request).user_id
     container = _container(request)
     raw = container.search_index.query(
         text=body.query,

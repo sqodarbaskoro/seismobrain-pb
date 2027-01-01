@@ -50,6 +50,7 @@ def test_promote_feedback_to_draft_case(
     created = client.post(
         "/api/v1/feedback",
         json={"message_id": "m1", "rating": "down", "reason": "incomplete"},
+        headers={"X-User-Id": "alice"},
     )
     fb_id = created.json()["id"]
     promoted = client.post(
