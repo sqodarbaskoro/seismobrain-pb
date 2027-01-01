@@ -247,6 +247,7 @@ Run each `node -e ...` command separately and copy its output into `JWT_SECRET` 
 | `REGISTRATION_MODE` | `approval` | Registration policy: `approval`, `closed`, or `open` |
 | `BIND_HOST` | `127.0.0.1` | Interface used by the service |
 | `PUBLIC_URL` | `http://127.0.0.1:8080` | Public service URL |
+| `ALLOWED_HOSTS` | empty | Extra host names the API answers to, comma-separated. Loopback names and the `PUBLIC_URL` host are always accepted; other `Host` headers get HTTP 400. |
 | `SB_DATA_DIR` | `data` | Starter databases, search index, objects, and queue lock |
 | `ACCESS_TOKEN_TTL_MIN` | `15` | Access token lifetime in minutes |
 | `REFRESH_TOKEN_TTL_DAYS` | `7` | Refresh token lifetime in days |

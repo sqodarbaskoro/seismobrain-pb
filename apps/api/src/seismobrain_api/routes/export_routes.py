@@ -6,8 +6,8 @@ Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
 Website: https://www.seismopilot.com
 Created: 2026-09-16
-Modified: 2026-09-16
-Version: 0.1.0
+Modified: 2027-01-01
+Version: 0.1.1
 Copyright: © 2026 Sri Yanto Qodarbaskoro
 """
 
@@ -17,6 +17,7 @@ from typing import cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
+from seismobrain_api.auth.deps import resolve_principal
 from seismobrain_api.container import AppContainer
 from seismobrain_api.export import ExportSentence, export_markdown, export_pdf
 from seismobrain_core.citation_renderer import CitationMetadata
@@ -35,9 +36,7 @@ def export_message(
     request: Request,
     format: str = "markdown",
 ) -> Response:
-    user_id = request.headers.get("X-User-Id")
-    if not user_id:
-        raise HTTPException(status_code=401, detail="authentication required")
+    user_id = resolve_principal(request).user_id
     store = _container(request).conversations
     try:
         msg = store.get_message(conversation_id, message_id, user_id)

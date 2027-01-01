@@ -58,6 +58,7 @@ def test_feedback_thumbs_with_reasons(
             "reason": "wrong",
             "comment": "missed seal step",
         },
+        headers={"X-User-Id": "alice"},
     )
     assert response.status_code == 201
     assert response.json()["reason"] == "wrong"
