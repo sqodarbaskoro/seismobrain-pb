@@ -123,8 +123,8 @@ export function ChatAnswer({
       {flagged > 0 ? (
         <p className="mt-3 text-xs text-warning" data-testid="grounding-note">
           {flagged === 1
-            ? "One claim is only partly supported by the sources."
-            : `${flagged} claims are only partly supported by the sources.`}
+            ? "One claim is not fully supported by the sources."
+            : `${flagged} claims are not fully supported by the sources.`}
         </p>
       ) : null}
 

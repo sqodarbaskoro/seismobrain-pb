@@ -14,6 +14,7 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -26,7 +27,7 @@ from pydantic import BaseModel, Field
 from seismobrain_api.auth.deps import resolve_principal, resolve_scoped_principal
 from seismobrain_api.chat_doc_qa import run_conversation_doc_qa
 from seismobrain_api.container import AppContainer
-from seismobrain_api.conversations import MessageRecord
+from seismobrain_api.conversations import ConversationRecord, MessageRecord
 from seismobrain_core.evidence_snapshot_generation_record import (
     build_generation_record,
     generation_record_as_dict,
@@ -70,6 +71,13 @@ class MessageBody(BaseModel):
 
 def _sse(event_id: str, event: str, data: dict[str, Any]) -> str:
     return f"id: {event_id}\nevent: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+STOPPED_MESSAGE = "Stopped before an answer was produced."
+
+
+def _event(event: str, data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    return event, data
 
 
 def _history_summary(messages: Sequence[MessageRecord], limit: int = 6) -> str:
@@ -117,6 +125,8 @@ def list_messages(conversation_id: str, request: Request) -> dict[str, Any]:
                 "answer": m.answer,
                 "citations": m.citations,
                 "refusal_type": m.refusal_type,
+                "generation_record": m.generation_record,
+                "trace": m.trace,
             }
             for m in record.messages
         ],
@@ -195,279 +205,403 @@ def post_message(
         return StreamingResponse(replay_gen(), media_type="text/event-stream")
 
     def generate() -> Iterator[str]:
-        def emit(event: str, data: dict[str, Any]) -> str:
-            eid = container.event_log.append(
-                stream_id, {"event": event, "data": data}
-            )
-            return _sse(eid, event, data)
+        scope = body.scope.get("collections")
+        turn = _run_turn(
+            container,
+            conv,
+            user_id,
+            question=body.content,
+            prior=list(conv.messages),
+            scope_collections=[str(c) for c in scope] if isinstance(scope, list) else None,
+            grounding_mode=body.grounding_mode,
+            save_question=True,
+        )
+        for event, data in turn:
+            eid = container.event_log.append(stream_id, {"event": event, "data": data})
+            yield _sse(eid, event, data)
 
-        yield emit("status", {"stage": "routing"})
-        yield emit("status", {"stage": "retrieving"})
-        # Never trust body.scope.collections directly: it is client-supplied and,
-        # left unfiltered, would let a caller read any collection in the index by
-        # naming it (or read every collection by omitting scope entirely — see
-        # search_index._scoped's collection_ids=None case). Resolve what this user
-        # is actually allowed to read first, then intersect.
-        scope_collections = body.scope.get("collections")
-        allowed_collection_ids = container.collection_access.list_collections(user_id)
-        if isinstance(scope_collections, list) and scope_collections:
-            requested_collection_ids = {str(c) for c in scope_collections}
-            collection_ids = [
-                c for c in allowed_collection_ids if c in requested_collection_ids
-            ]
-        else:
-            collection_ids = allowed_collection_ids
-        yield emit("status", {"stage": "generating"})
-        history = [m.content for m in conv.messages if m.role == "user"]
-        history_summary = _history_summary(conv.messages)
-        resolved_question = guarded_rewrite(body.content, history=history).query
-        msg_id = container.conversations.new_message_id()
+    return StreamingResponse(generate(), media_type="text/event-stream")
+
+
+def _run_turn(
+    container: AppContainer,
+    conv: ConversationRecord,
+    user_id: str,
+    *,
+    question: str,
+    prior: list[MessageRecord],
+    scope_collections: list[str] | None,
+    grounding_mode: Literal["balanced", "strict"],
+    save_question: bool,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Answer one question, yielding (event, data). `prior` is the conversation as it
+    stood before the question."""
+    msg_id = container.conversations.new_message_id()
+    cancelled = container.generations.start(msg_id, conv.id, user_id)
+    try:
+        yield from _turn_events(
+            container,
+            conv,
+            user_id,
+            msg_id,
+            cancelled,
+            question=question,
+            prior=prior,
+            scope_collections=scope_collections,
+            grounding_mode=grounding_mode,
+            save_question=save_question,
+        )
+    finally:
+        container.generations.finish(msg_id)
+
+
+def _save_unless_stopped(
+    container: AppContainer,
+    user_id: str,
+    cancelled: threading.Event,
+    message: MessageRecord,
+) -> bool:
+    """Save the answer, or an "interrupted" marker if stop arrived first."""
+    with container.generations.lock:
+        stopped = cancelled.is_set()
+        if stopped:
+            message = MessageRecord(
+                id=message.id,
+                conversation_id=message.conversation_id,
+                role="assistant",
+                content=STOPPED_MESSAGE,
+                status="interrupted",
+                refusal_type="interrupted",
+                trace=message.trace,
+                scope_collections=message.scope_collections,
+                grounding_mode=message.grounding_mode,
+            )
+        container.conversations.add_message(message.conversation_id, user_id, message)
+        container.generations.finish(message.id)
+    return not stopped
+
+
+def _stopped_events(msg_id: str, title: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    payload = {
+        "id": msg_id,
+        "refusal": {"type": "interrupted", "message": STOPPED_MESSAGE},
+        "status": "interrupted",
+        "conversation_title": title,
+    }
+    yield "refusal", payload
+    yield "final", payload
+
+
+def _turn_events(
+    container: AppContainer,
+    conv: ConversationRecord,
+    user_id: str,
+    msg_id: str,
+    cancelled: threading.Event,
+    *,
+    question: str,
+    prior: list[MessageRecord],
+    scope_collections: list[str] | None,
+    grounding_mode: Literal["balanced", "strict"],
+    save_question: bool,
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    conversation_id = conv.id
+    yield _event("status", {"stage": "routing"})
+    yield _event("status", {"stage": "retrieving"})
+    # Never trust body.scope.collections directly: it is client-supplied and,
+    # left unfiltered, would let a caller read any collection in the index by
+    # naming it (or read every collection by omitting scope entirely — see
+    # search_index._scoped's collection_ids=None case). Resolve what this user
+    # is actually allowed to read first, then intersect.
+    allowed_collection_ids = container.collection_access.list_collections(user_id)
+    if scope_collections:
+        requested_collection_ids = set(scope_collections)
+        collection_ids = [
+            c for c in allowed_collection_ids if c in requested_collection_ids
+        ]
+    else:
+        collection_ids = allowed_collection_ids
+    yield _event("status", {"stage": "generating"})
+    history = [m.content for m in prior if m.role == "user"]
+    history_summary = _history_summary(prior)
+    resolved_question = guarded_rewrite(question, history=history).query
+    if save_question:
         user_msg = MessageRecord(
             id=container.conversations.new_message_id(),
             conversation_id=conversation_id,
             role="user",
-            content=body.content,
+            content=question,
             status="final",
         )
         container.conversations.add_message(conversation_id, user_id, user_msg)
-        conversation_title = container.conversations.require_owner(conversation_id, user_id).title
-        yield emit("conversation", {"id": conversation_id, "title": conversation_title})
-        started_at = time.monotonic()
-        result = run_conversation_doc_qa(
+    conversation_title = container.conversations.require_owner(conversation_id, user_id).title
+    yield _event(
+        "conversation",
+        {"id": conversation_id, "title": conversation_title, "message_id": msg_id},
+    )
+    started_at = time.monotonic()
+    result = run_conversation_doc_qa(
+        container,
+        question=resolved_question,
+        collection_ids=collection_ids,
+        history_summary=history_summary,
+        mode=GroundingMode(grounding_mode),
+        cancelled=cancelled.is_set,
+    )
+    latency_ms = (time.monotonic() - started_at) * 1000
+    container.analytics.record_usage(route=result.route.value, workspace_id=conv.workspace_id)
+    container.analytics.record_latency(latency_ms)
+    trace = {
+        "resolved_query": resolved_question,
+        "route": result.route.value,
+        "collection_ids": collection_ids,
+        "evidence_count": len(result.citations),
+        "latency_ms": round(latency_ms),
+    }
+    asked_with: dict[str, Any] = {
+        "trace": trace,
+        "scope_collections": scope_collections,
+        "grounding_mode": grounding_mode,
+    }
+    if cancelled.is_set():
+        _save_unless_stopped(
             container,
-            question=resolved_question,
-            collection_ids=collection_ids,
-            history_summary=history_summary,
-            mode=GroundingMode(body.grounding_mode),
-        )
-        latency_ms = (time.monotonic() - started_at) * 1000
-        container.analytics.record_usage(route=result.route.value, workspace_id=conv.workspace_id)
-        container.analytics.record_latency(latency_ms)
-        yield emit(
-            "trace",
-            {
-                "resolved_query": resolved_question,
-                "route": result.route.value,
-                "collection_ids": collection_ids,
-                "evidence_count": len(result.citations),
-                "latency_ms": round(latency_ms),
-            },
-        )
-        yield emit("status", {"stage": "verifying"})
-
-        if result.refusal is not None:
-            container.analytics.record_refusal(result.refusal.type.value)
-            container.analytics.record_unanswered(body.content)
-            refusal_payload = {
-                "id": msg_id,
-                "route": result.route.value,
-                "refusal": {
-                    "type": result.refusal.type.value,
-                    "message": result.refusal.message,
-                },
-                "status": "final",
-                "conversation_title": conversation_title,
-            }
-            assistant = MessageRecord(
+            user_id,
+            cancelled,
+            MessageRecord(
                 id=msg_id,
                 conversation_id=conversation_id,
                 role="assistant",
-                content=result.refusal.message,
-                status="final",
-                route=result.route.value,
-                refusal_type=result.refusal.type.value,
-                answer=[],
-                citations={},
-            )
-            container.conversations.add_message(conversation_id, user_id, assistant)
-            yield emit("refusal", refusal_payload)
-            yield emit("final", refusal_payload)
-            return
-
-        # The exact text each cited E-label carried in the model's context — not a
-        # fresh search, which returned the same top hit for every citation.
-        evidence_text = {
-            c.evidence_id: result.evidence_texts.get(c.evidence_id, c.title)
-            for c in result.citations
-        }
-        # Prefer citation texts from grounding sentences' evidence when available.
-        if result.grounding is not None:
-            for sent in result.grounding.sentences:
-                for eid in sent.evidence_ids:
-                    evidence_text.setdefault(eid, sent.text)
-
-        snapshot_uris = store_evidence_snapshots(
-            container.evidence_snapshots, evidence_text or {"E1": body.content}
-        )
-        prompt = build_grounded_prompt(
-            question=resolved_question,
-            evidence=[
-                EvidencePromptBlock(evidence_id=eid, text=text)
-                for eid, text in evidence_text.items()
-            ]
-            or [EvidencePromptBlock(evidence_id="E1", text=body.content)],
-            history_summary=history_summary,
-        )
-        provider_name = "configured"
-        model_name = "configured"
-        active = container.admin_catalog.list_providers()
-        if active:
-            provider_name = active[0].kind
-            model_name = active[0].models[0] if active[0].models else "configured"
-        gen_record = build_generation_record(
-            messages=prompt.messages,
-            evidence_ids=list(evidence_text.keys()) or ["E1"],
-            evidence_uris=snapshot_uris,
-            question=resolved_question,
-            history_summary=history_summary,
-            provider=provider_name,
-            model=model_name,
-            temperature=0.0,
-            seed=42,
-            max_output_tokens=1024,
-            system_prompt_version=SYSTEM_PROMPT_VERSION,
-            prompt_blob_uri=container.evidence_snapshots.put(
-                "\n".join(m.content for m in prompt.messages)
+                content="",
+                **asked_with,
             ),
         )
-        recomputed = prompt_context_hash(
-            messages=prompt.messages,
-            evidence_ids=list(evidence_text.keys()) or ["E1"],
-            template_version=gen_record.prompt_template_version,
-        )
-        assert recomputed == gen_record.prompt_context_hash
+        yield from _stopped_events(msg_id, conversation_title)
+        return
+    yield _event("trace", trace)
+    yield _event("status", {"stage": "verifying"})
 
-        answer_parts: list[dict[str, Any]] = []
-        citations_out: dict[str, Any] = {}
-        if result.grounding is not None:
-            for index, sent in enumerate(result.grounding.sentences):
-                cite_ids = []
-                for eid in sent.evidence_ids:
-                    cid = f"C{len(citations_out) + 1}"
-                    meta = next(
-                        (c for c in result.citations if c.evidence_id == eid), None
-                    )
-                    citations_out[cid] = {
-                        "evidence_id": eid,
-                        "title": meta.title if meta else eid,
-                        "section": meta.section_path if meta else "",
-                        "page": meta.page if meta else None,
-                        "extraction_method": meta.extraction_method if meta else "digital",
-                        "text": evidence_text.get(eid, meta.title if meta else eid),
-                        "relevance": meta.relevance if meta else 1.0,
-                    }
-                    cite_ids.append(cid)
-                support = "supported"
-                if result.support is not None and index < len(result.support.delivered):
-                    support = result.support.delivered[index]
-                sentence = {
-                    "index": index,
-                    "text": sent.text,
-                    "evidence": list(sent.evidence_ids),
-                    "support": support,
-                }
-                yield emit("sentence", sentence)
-                answer_parts.append(
-                    {
-                        "text": sent.text,
-                        "citations": cite_ids,
-                        "support": support,
-                    }
-                )
-        elif result.answer_text:
-            yield emit(
-                "sentence",
-                {
-                    "index": 0,
-                    "text": result.answer_text,
-                    "evidence": [c.evidence_id for c in result.citations],
-                    "support": "supported",
-                },
-            )
-            answer_parts.append(
-                {
-                    "text": result.answer_text,
-                    "citations": [f"C{i+1}" for i, _ in enumerate(result.citations)],
-                    "support": "supported",
-                }
-            )
-            for i, cite in enumerate(result.citations):
-                citations_out[f"C{i+1}"] = {
-                    "evidence_id": cite.evidence_id,
-                    "title": cite.title,
-                    "section": cite.section_path,
-                    "page": cite.page,
-                    "extraction_method": cite.extraction_method,
-                    "text": evidence_text.get(cite.evidence_id, cite.title),
-                    "relevance": cite.relevance,
-                }
-
-        if result.citations:
-            yield emit(
-                "evidence",
-                {
-                    "items": [
-                        {
-                            "label": c.evidence_id,
-                            "title": c.title,
-                            "section_path": c.section_path,
-                            "page": c.page,
-                            "extraction_method": c.extraction_method,
-                            "text": evidence_text.get(c.evidence_id, c.title),
-                            "score": c.relevance,
-                        }
-                        for c in result.citations
-                    ]
-                },
-            )
-
-        removed = result.grounding.removed if result.grounding is not None else 0
-        supported = sum(1 for part in answer_parts if part["support"] == "supported")
-        pre_labels = result.support.pre_verification if result.support is not None else ()
+    if result.refusal is not None:
+        container.analytics.record_refusal(result.refusal.type.value)
+        container.analytics.record_unanswered(question)
+        refusal_payload = {
+            "id": msg_id,
+            "route": result.route.value,
+            "refusal": {
+                "type": result.refusal.type.value,
+                "message": result.refusal.message,
+            },
+            "status": "final",
+            "conversation_title": conversation_title,
+        }
         assistant = MessageRecord(
             id=msg_id,
             conversation_id=conversation_id,
             role="assistant",
-            content=result.answer_text or "",
+            content=result.refusal.message,
             status="final",
             route=result.route.value,
-            answer=answer_parts,
-            citations=citations_out,
-            grounding_summary_pre=dict(Counter(pre_labels)),
-            grounding_summary_final={"supported": supported, "removed": removed},
-            generation_record=generation_record_as_dict(gen_record),
-            evidence_snapshot_uris=dict(snapshot_uris),
+            refusal_type=result.refusal.type.value,
+            answer=[],
+            citations={},
+            **asked_with,
         )
-        container.conversations.add_message(conversation_id, user_id, assistant)
-        final_payload = {
-            "id": msg_id,
-            "conversation_title": conversation_title,
-            "route": result.route.value,
-            "answer": assistant.answer,
-            "citations": assistant.citations,
-            "grounding": {
-                "mode": body.grounding_mode,
-                "supported": supported,
-                "removed": removed,
-                "banner": result.grounding.banner if result.grounding is not None else None,
-            },
-            "generation_record": assistant.generation_record,
-            "status": "final",
-        }
-        yield emit("final", final_payload)
+        if not _save_unless_stopped(container, user_id, cancelled, assistant):
+            yield from _stopped_events(msg_id, conversation_title)
+            return
+        yield _event("refusal", refusal_payload)
+        yield _event("final", refusal_payload)
+        return
 
-    return StreamingResponse(generate(), media_type="text/event-stream")
+    # The exact text each cited E-label carried in the model's context — not a
+    # fresh search, which returned the same top hit for every citation.
+    evidence_text = {
+        c.evidence_id: result.evidence_texts.get(c.evidence_id, c.title)
+        for c in result.citations
+    }
+    # Prefer citation texts from grounding sentences' evidence when available.
+    if result.grounding is not None:
+        for sent in result.grounding.sentences:
+            for eid in sent.evidence_ids:
+                evidence_text.setdefault(eid, sent.text)
+
+    snapshot_uris = store_evidence_snapshots(
+        container.evidence_snapshots, evidence_text or {"E1": question}
+    )
+    prompt = build_grounded_prompt(
+        question=resolved_question,
+        evidence=[
+            EvidencePromptBlock(evidence_id=eid, text=text)
+            for eid, text in evidence_text.items()
+        ]
+        or [EvidencePromptBlock(evidence_id="E1", text=question)],
+        history_summary=history_summary,
+    )
+    provider_name = "configured"
+    model_name = "configured"
+    active = container.admin_catalog.list_providers()
+    if active:
+        provider_name = active[0].kind
+        model_name = active[0].models[0] if active[0].models else "configured"
+    gen_record = build_generation_record(
+        messages=prompt.messages,
+        evidence_ids=list(evidence_text.keys()) or ["E1"],
+        evidence_uris=snapshot_uris,
+        question=resolved_question,
+        history_summary=history_summary,
+        provider=provider_name,
+        model=model_name,
+        temperature=0.0,
+        seed=42,
+        max_output_tokens=1024,
+        system_prompt_version=SYSTEM_PROMPT_VERSION,
+        prompt_blob_uri=container.evidence_snapshots.put(
+            "\n".join(m.content for m in prompt.messages)
+        ),
+    )
+    recomputed = prompt_context_hash(
+        messages=prompt.messages,
+        evidence_ids=list(evidence_text.keys()) or ["E1"],
+        template_version=gen_record.prompt_template_version,
+    )
+    assert recomputed == gen_record.prompt_context_hash
+
+    sentence_events: list[dict[str, Any]] = []
+    answer_parts: list[dict[str, Any]] = []
+    citations_out: dict[str, Any] = {}
+    if result.grounding is not None:
+        for index, sent in enumerate(result.grounding.sentences):
+            cite_ids = []
+            for eid in sent.evidence_ids:
+                cid = f"C{len(citations_out) + 1}"
+                meta = next(
+                    (c for c in result.citations if c.evidence_id == eid), None
+                )
+                citations_out[cid] = {
+                    "evidence_id": eid,
+                    "title": meta.title if meta else eid,
+                    "section": meta.section_path if meta else "",
+                    "page": meta.page if meta else None,
+                    "extraction_method": meta.extraction_method if meta else "digital",
+                    "text": evidence_text.get(eid, meta.title if meta else eid),
+                    "relevance": meta.relevance if meta else 1.0,
+                }
+                cite_ids.append(cid)
+            support = "supported"
+            if result.support is not None and index < len(result.support.delivered):
+                support = result.support.delivered[index]
+            sentence = {
+                "index": index,
+                "text": sent.text,
+                "evidence": list(sent.evidence_ids),
+                "support": support,
+            }
+            sentence_events.append(sentence)
+            answer_parts.append(
+                {
+                    "text": sent.text,
+                    "citations": cite_ids,
+                    "support": support,
+                }
+            )
+    elif result.answer_text:
+        sentence_events.append(
+            {
+                "index": 0,
+                "text": result.answer_text,
+                "evidence": [c.evidence_id for c in result.citations],
+                "support": "supported",
+            }
+        )
+        answer_parts.append(
+            {
+                "text": result.answer_text,
+                "citations": [f"C{i+1}" for i, _ in enumerate(result.citations)],
+                "support": "supported",
+            }
+        )
+        for i, cite in enumerate(result.citations):
+            citations_out[f"C{i+1}"] = {
+                "evidence_id": cite.evidence_id,
+                "title": cite.title,
+                "section": cite.section_path,
+                "page": cite.page,
+                "extraction_method": cite.extraction_method,
+                "text": evidence_text.get(cite.evidence_id, cite.title),
+                "relevance": cite.relevance,
+            }
+
+    removed = result.grounding.removed if result.grounding is not None else 0
+    supported = sum(1 for part in answer_parts if part["support"] == "supported")
+    pre_labels = result.support.pre_verification if result.support is not None else ()
+    assistant = MessageRecord(
+        id=msg_id,
+        conversation_id=conversation_id,
+        role="assistant",
+        content=result.answer_text or "",
+        status="final",
+        route=result.route.value,
+        answer=answer_parts,
+        citations=citations_out,
+        grounding_summary_pre=dict(Counter(pre_labels)),
+        grounding_summary_final={"supported": supported, "removed": removed},
+        generation_record=generation_record_as_dict(gen_record),
+        evidence_snapshot_uris=dict(snapshot_uris),
+        **asked_with,
+    )
+    if not _save_unless_stopped(container, user_id, cancelled, assistant):
+        yield from _stopped_events(msg_id, conversation_title)
+        return
+    for sentence in sentence_events:
+        yield _event("sentence", sentence)
+    if result.citations:
+        yield _event("evidence",
+            {
+                "items": [
+                    {
+                        "label": c.evidence_id,
+                        "title": c.title,
+                        "section_path": c.section_path,
+                        "page": c.page,
+                        "extraction_method": c.extraction_method,
+                        "text": evidence_text.get(c.evidence_id, c.title),
+                        "score": c.relevance,
+                    }
+                    for c in result.citations
+                ]
+            },
+        )
+
+    final_payload = {
+        "id": msg_id,
+        "conversation_title": conversation_title,
+        "route": result.route.value,
+        "answer": assistant.answer,
+        "citations": assistant.citations,
+        "grounding": {
+            "mode": grounding_mode,
+            "supported": supported,
+            "removed": removed,
+            "banner": result.grounding.banner if result.grounding is not None else None,
+        },
+        "generation_record": assistant.generation_record,
+        "status": "final",
+    }
+    yield _event("final", final_payload)
 
 
 @router.post("/conversations/{conversation_id}/messages/{message_id}/stop")
 def stop_message(
     conversation_id: str, message_id: str, request: Request
 ) -> dict[str, Any]:
+    """Cancel an answer that is still being generated. A provider call already in
+    flight runs to completion, but its answer is discarded."""
     user_id = _user_id(request)
+    container = _container(request)
+    if container.generations.cancel(message_id, conversation_id, user_id):
+        return {"id": message_id, "status": "interrupted"}
     try:
-        msg = _container(request).conversations.set_message_status(
-            conversation_id, message_id, user_id, "interrupted"
-        )
+        msg = container.conversations.get_message(conversation_id, message_id, user_id)
     except PermissionError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if msg is None:
@@ -479,29 +613,43 @@ def stop_message(
 def regenerate_message(
     conversation_id: str, message_id: str, request: Request
 ) -> dict[str, Any]:
+    """Ask the latest question again, against current documents and permissions."""
     user_id = _user_id(request)
-    store = _container(request).conversations
+    container = _container(request)
     try:
-        msg = store.get_message(conversation_id, message_id, user_id)
+        conv = container.conversations.require_owner(conversation_id, user_id)
     except PermissionError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    if msg is None or msg.role != "assistant":
+    messages = list(conv.messages)
+    index = next((i for i, m in enumerate(messages) if m.id == message_id), None)
+    if index is None or messages[index].role != "assistant":
         raise HTTPException(status_code=404, detail="message not found")
-    new_id = store.new_message_id()
-    regenerated = MessageRecord(
-        id=new_id,
-        conversation_id=conversation_id,
-        role="assistant",
-        content=msg.content,
-        status="final",
-        route=msg.route,
-        answer=list(msg.answer),
-        citations=dict(msg.citations),
-        generation_record=dict(msg.generation_record),
-        evidence_snapshot_uris=dict(msg.evidence_snapshot_uris),
-    )
-    store.add_message(conversation_id, user_id, regenerated)
-    return {"id": new_id, "status": "final", "answer": regenerated.answer}
+    asked = max((i for i in range(index) if messages[i].role == "user"), default=None)
+    if asked is None:
+        raise HTTPException(status_code=404, detail="message not found")
+    # History attaches an answer to the last question, so only that one can be redone.
+    if any(m.role == "user" for m in messages[index + 1 :]):
+        raise HTTPException(status_code=409, detail="only the latest answer can be regenerated")
+    old = messages[index]
+    final: dict[str, Any] = {}
+    for event, data in _run_turn(
+        container,
+        conv,
+        user_id,
+        question=messages[asked].content,
+        prior=messages[:asked],
+        scope_collections=old.scope_collections,
+        grounding_mode="strict" if old.grounding_mode == "strict" else "balanced",
+        save_question=False,
+    ):
+        if event == "final":
+            final = data
+    return {
+        "id": final["id"],
+        "status": final["status"],
+        "answer": final.get("answer", []),
+        "refusal": final.get("refusal"),
+    }
 
 
 @router.get("/conversations/{conversation_id}/messages/{message_id}/copy")
@@ -526,8 +674,9 @@ def copy_with_citations(
             meta = msg.citations.get(str(cid), {})
             title = meta.get("title", cid)
             section = meta.get("section", "")
-            page = meta.get("page", "")
-            cite_bits.append(f"{title} {section} p.{page}".strip())
+            page = meta.get("page")
+            bits = [str(title), str(section or ""), f"p.{page}" if page else ""]
+            cite_bits.append(" ".join(b for b in bits if b))
         suffix = f" ({'; '.join(cite_bits)})" if cite_bits else ""
         lines.append(text + suffix)
     return {"markdown": "\n\n".join(lines), "format": "markdown"}

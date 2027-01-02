@@ -13,7 +13,7 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from functools import partial
 
@@ -98,6 +98,7 @@ def run_conversation_doc_qa(
     collection_ids: list[str] | None = None,
     history_summary: str = "",
     mode: GroundingMode = GroundingMode.BALANCED,
+    cancelled: Callable[[], bool] = lambda: False,
 ) -> DocQaResult:
     """`collection_ids` is trusted as-is: the caller (the chat route) must already
     have resolved it to the collections this user is allowed to read, e.g. via
@@ -173,6 +174,8 @@ def run_conversation_doc_qa(
             # A failing local provider must not send the evidence to an external one.
             if tried_local and not is_local:
                 continue
+            if cancelled():
+                raise RuntimeError("generation stopped by the user")
             tried_local = tried_local or is_local
             # One backoff retry on rate limits / transient upstream errors; a provider
             # that keeps failing is skipped (circuit open) instead of timing out again.

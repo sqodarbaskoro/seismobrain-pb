@@ -13,9 +13,8 @@
 
 import type { ChatSentence, CitationMeta } from "./chat-answer";
 
-/** Real retrieval facts from the server's `trace` SSE event, for "Why this answer" —
- * only available for a turn just sent in this session (SSE-only, not persisted with
- * the message), so it's null for anything restored from conversation history. */
+/** Retrieval facts for "Why this answer", from the `trace` SSE event or saved history.
+ * Null for messages saved before traces were stored. */
 export type ChatTrace = {
   resolvedQuery: string;
   route: string;
@@ -44,6 +43,13 @@ export type ConversationHistory = {
     role: string;
     content: string;
     refusal_type?: string | null;
+    trace?: {
+      resolved_query?: string;
+      route?: string;
+      collection_ids?: string[] | null;
+      evidence_count?: number;
+      latency_ms?: number;
+    };
     answer: { text: string; citations: string[]; support: string }[];
     citations: Record<string, CitationMeta>;
   }[];
@@ -66,6 +72,15 @@ export function restoreHistory(history: ConversationHistory) {
     } else if (message.role === "assistant" && turns.length) {
       const turn = turns[turns.length - 1];
       turn.citations = message.citations;
+      turn.trace = message.trace?.route
+        ? {
+            resolvedQuery: message.trace.resolved_query || turn.question,
+            route: message.trace.route,
+            collectionIds: message.trace.collection_ids ?? null,
+            evidenceCount: message.trace.evidence_count ?? 0,
+            latencyMs: message.trace.latency_ms ?? 0,
+          }
+        : null;
       turn.evidenceText = Object.fromEntries(
         Object.values(message.citations).map((meta) => [
           meta.evidence_id, meta.text || `${meta.title} ${meta.section ?? ""}`.trim(),

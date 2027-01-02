@@ -14,6 +14,7 @@
 import { FormEvent, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ApiError, login } from "@/api/client";
+import { useSession } from "@/auth/session";
 
 export function LoginPage() {
   const navigate = useNavigate();
@@ -29,7 +30,9 @@ export function LoginPage() {
     setBusy(true);
     try {
       await login(email.trim(), password);
-      const next = params.get("next") || "/onboarding";
+      // Onboarding is admin-only.
+      const isAdmin = useSession.getState().user?.system_role === "system_admin";
+      const next = params.get("next") || (isAdmin ? "/onboarding" : "/chat");
       navigate(next);
     } catch (err) {
       setError(err instanceof ApiError ? err.detail : "Login failed");

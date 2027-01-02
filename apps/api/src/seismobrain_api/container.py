@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from seismobrain_adapters.evidence.inline import InlineEvidenceSnapshotStore
 from seismobrain_adapters.llm.resilience import BreakerRegistry
 from seismobrain_adapters.llm.transport import HttpxJsonTransport, JsonHttpTransport
+from seismobrain_api.active_generations import ActiveGenerations
 from seismobrain_api.admin_catalog import AdminCatalog
 from seismobrain_api.analytics import AnalyticsStore
 from seismobrain_api.auth.api_tokens import ApiTokenStore, InMemoryApiTokenStore
@@ -84,6 +85,7 @@ class AppContainer:
         default_factory=AdminCatalog
     )
     conversations: ConversationStore = field(default_factory=ConversationStore)
+    generations: ActiveGenerations = field(default_factory=ActiveGenerations)
     evidence_snapshots: EvidenceSnapshotStore = field(
         default_factory=lambda: InlineEvidenceSnapshotStore(":memory:")
     )

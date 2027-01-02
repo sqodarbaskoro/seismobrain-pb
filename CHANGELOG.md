@@ -21,6 +21,11 @@ All notable changes to this project are documented here. The format follows [Kee
 - Updated npm dependencies with published advisories, including `react-router-dom` 7.18.8.
 
 ### Fixed
+- An answer with no citation tags is no longer given an invented `[E1]`; its sentences are `no_citation`.
+- Stop cancels an answer still being generated. Regenerate asks the latest question again (409 for an older answer).
+- Saved history returns `trace` and `generation_record`.
+- Copy with citations leaves out a missing page instead of writing `p.None`.
+- Signing in as a non-admin opens chat, not the admin-only onboarding page.
 - The chat API applies `grounding_mode` and reports real `supported` / `removed` counts.
 - Claims with wrong numbers or units, or that contradict their evidence, are no longer labelled supported.
 - Removing evidence tags no longer leaves a space before punctuation, which made the contradiction model reject accurate sentences.
