@@ -13,11 +13,13 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from chat_fixtures import seed_grounded_chat
 from fastapi.testclient import TestClient
+from httpx import Response
 
 from seismobrain_adapters.authz.deny import DenyAllAuthorizationGuard
 from seismobrain_adapters.event_log.in_memory import InMemoryEventLog
@@ -31,6 +33,7 @@ from seismobrain_api.config import Settings
 from seismobrain_api.container import AppContainer
 from seismobrain_api.conversations import MessageRecord
 from seismobrain_api.routes import conversations as conversations_route
+from seismobrain_core.typed_refusals import RefusalType, make_refusal
 
 
 @pytest.fixture
@@ -217,4 +220,148 @@ def test_copy_drops_evidence_tags(container: AppContainer) -> None:
     copied = client.get(
         f"/api/v1/conversations/{conv_id}/messages/m-tags/copy", headers=headers
     )
-    assert copied.json()["markdown"] == "Torque is 40 Nm. (Ops Manual p.3) (Ops Manual p.3)"
+    assert copied.json()["markdown"] == "Torque is 40 Nm. (Ops Manual p.3)"
+
+
+def _assistants(container: AppContainer, conv_id: str) -> list[MessageRecord]:
+    conv = container.conversations.get(conv_id)
+    assert conv is not None
+    return [m for m in conv.messages if m.role == "assistant"]
+
+
+def _regenerate(client: TestClient, conv_id: str, message_id: str) -> Response:
+    return client.post(
+        f"/api/v1/conversations/{conv_id}/messages/{message_id}/regenerate",
+        headers={"X-User-Id": "u1"},
+    )
+
+
+def test_record_holds_what_was_sent_even_when_nothing_is_cited(
+    container: AppContainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, headers, conv_id = _start(container)
+    real = conversations_route.run_conversation_doc_qa
+
+    def uncited(*args: object, **kwargs: object) -> object:
+        result = real(*args, **kwargs)  # type: ignore[arg-type]
+        assert result.grounding is not None
+        sentences = tuple(replace(s, evidence_ids=()) for s in result.grounding.sentences)
+        return replace(
+            result,
+            citations=(),
+            grounding=replace(result.grounding, sentences=sentences),
+            evidence_texts={"E1": "first chunk", "E2": "second chunk"},
+        )
+
+    monkeypatch.setattr(conversations_route, "run_conversation_doc_qa", uncited)
+    _ask(client, conv_id, headers)
+
+    (answer,) = _assistants(container, conv_id)
+    assert {
+        eid: container.evidence_snapshots.get(uri)
+        for eid, uri in answer.evidence_snapshot_uris.items()
+    } == {"E1": "first chunk", "E2": "second chunk"}
+
+
+def test_refused_regenerate_keeps_the_old_answer(
+    container: AppContainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, headers, conv_id = _start(container)
+    _ask(client, conv_id, headers)
+    (answer,) = _assistants(container, conv_id)
+    real = conversations_route.run_conversation_doc_qa
+
+    def provider_down(*args: object, **kwargs: object) -> object:
+        return replace(
+            real(*args, **kwargs),  # type: ignore[arg-type]
+            refusal=make_refusal(RefusalType.PROVIDER_ERROR),
+        )
+
+    monkeypatch.setattr(conversations_route, "run_conversation_doc_qa", provider_down)
+    response = _regenerate(client, conv_id, answer.id)
+
+    assert response.json()["refusal"]["type"] == "provider_error"
+    assert response.json()["id"] == answer.id
+    assert [m.id for m in _assistants(container, conv_id)] == [answer.id]
+
+
+def test_regenerate_overtaken_by_a_new_question_saves_nothing(
+    container: AppContainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, headers, conv_id = _start(container)
+    _ask(client, conv_id, headers)
+    (answer,) = _assistants(container, conv_id)
+    real = conversations_route.run_conversation_doc_qa
+
+    def asked_meanwhile(*args: object, **kwargs: object) -> object:
+        container.conversations.add_message(
+            conv_id,
+            "u1",
+            MessageRecord(id="q2", conversation_id=conv_id, role="user", content="Next?"),
+        )
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(conversations_route, "run_conversation_doc_qa", asked_meanwhile)
+
+    assert _regenerate(client, conv_id, answer.id).status_code == 409
+    assert [m.id for m in _assistants(container, conv_id)] == [answer.id]
+
+
+def test_regenerate_refuses_an_answer_with_unknown_settings(container: AppContainer) -> None:
+    client, _headers, conv_id = _start(container)
+    for message_id, role in (("q", "user"), ("a", "assistant")):
+        container.conversations.add_message(
+            conv_id,
+            "u1",
+            MessageRecord(id=message_id, conversation_id=conv_id, role=role, content="x"),
+        )
+    assert _regenerate(client, conv_id, "a").status_code == 409
+
+
+def test_selecting_no_collections_searches_nothing(container: AppContainer) -> None:
+    client, headers, conv_id = _start(container)
+    stream = _ask(client, conv_id, headers, scope={"collections": []})
+    assert '"collection_ids": []' in stream
+    assert "event: refusal" in stream
+
+
+def test_replay_of_a_stopped_turn_does_not_return_the_one_before(
+    container: AppContainer,
+) -> None:
+    client, headers, conv_id = _start(container)
+    _ask(client, conv_id, headers)
+    for message_id, role, status in (("q2", "user", "final"), ("a2", "assistant", "interrupted")):
+        container.conversations.add_message(
+            conv_id,
+            "u1",
+            MessageRecord(
+                id=message_id,
+                conversation_id=conv_id,
+                role=role,
+                content="x",
+                status=status,
+            ),
+        )
+    container.event_log = InMemoryEventLog()  # the stream is gone, as after a restart
+    stream = _ask(client, conv_id, {**headers, "Last-Event-ID": "gone"})
+    assert "event: final" not in stream
+    assert "event: interrupted" in stream
+    assert '"message_id": "a2"' in stream
+
+
+def test_history_summary_skips_stopped_and_superseded_answers() -> None:
+    def message(role: str, content: str, status: str = "final") -> MessageRecord:
+        return MessageRecord(
+            id=content, conversation_id="c", role=role, content=content, status=status
+        )
+
+    summary = conversations_route._history_summary(
+        [
+            message("user", "q1"),
+            message("assistant", "old"),
+            message("assistant", "new"),
+            message("user", "q2"),
+            message("assistant", "stopped", "interrupted"),
+        ]
+    )
+    assert summary == "user: q1\nassistant: new\nuser: q2"

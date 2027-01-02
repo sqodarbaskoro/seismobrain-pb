@@ -306,7 +306,9 @@ export function ChatPage() {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         body: JSON.stringify({
           content: q,
-          scope: { collections: selectedCollectionIds },
+          // An empty list means "search nothing", so leave it out when there is
+          // nothing to pick from (no collections, or not loaded yet).
+          scope: availableCollections.length ? { collections: selectedCollectionIds } : {},
         }),
       });
       if (!res.ok || !res.body) {

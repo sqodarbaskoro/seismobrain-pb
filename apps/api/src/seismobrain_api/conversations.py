@@ -46,7 +46,8 @@ class MessageRecord:
     trace: dict[str, Any] = field(default_factory=dict)
     # What the question was asked with, so regenerate neither widens nor loosens it.
     scope_collections: list[str] | None = None
-    grounding_mode: str = "balanced"
+    # None: saved before the settings were recorded.
+    grounding_mode: str | None = None
 
 
 @dataclass

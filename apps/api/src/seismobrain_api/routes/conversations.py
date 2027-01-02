@@ -84,7 +84,15 @@ def _event(event: str, data: dict[str, Any]) -> tuple[str, dict[str, Any]]:
 
 def _history_summary(messages: Sequence[MessageRecord], limit: int = 6) -> str:
     """Condensed prior turns for the grounded prompt (PRD Appendix B)."""
-    turns = [m for m in messages if m.role in ("user", "assistant") and m.content]
+    turns: list[MessageRecord] = []
+    for m in messages:
+        if m.role not in ("user", "assistant") or m.status == "interrupted" or not m.content:
+            continue
+        # A regenerated answer supersedes the one before it.
+        if m.role == "assistant" and turns and turns[-1].role == "assistant":
+            turns[-1] = m
+        else:
+            turns.append(m)
     return "\n".join(f"{m.role}: {m.content}" for m in turns[-limit:])
 
 
@@ -184,9 +192,14 @@ def post_message(
                     yield _sse(event.event_id, etype, event.payload.get("data", {}))
                 return
             # Stream gone: return finalized assistant message if present.
-            finals = [m for m in conv.messages if m.role == "assistant" and m.status == "final"]
-            if finals:
-                msg = finals[-1]
+            last_question = max(
+                (i for i, m in enumerate(conv.messages) if m.role == "user"), default=-1
+            )
+            answers = [
+                m for m in conv.messages[last_question + 1 :] if m.role == "assistant"
+            ]
+            msg = answers[-1] if answers else None
+            if msg is not None and msg.status == "final":
                 yield _sse(
                     "final-persisted",
                     "final",
@@ -201,7 +214,7 @@ def post_message(
             yield _sse(
                 "interrupted",
                 "interrupted",
-                {"message_id": None, "retryable": True},
+                {"message_id": msg.id if msg else None, "retryable": True},
             )
 
         return StreamingResponse(replay_gen(), media_type="text/event-stream")
@@ -216,7 +229,6 @@ def post_message(
             prior=list(conv.messages),
             scope_collections=[str(c) for c in scope] if isinstance(scope, list) else None,
             grounding_mode=body.grounding_mode,
-            save_question=True,
         )
         for event, data in turn:
             eid = container.event_log.append(stream_id, {"event": event, "data": data})
@@ -234,10 +246,10 @@ def _run_turn(
     prior: list[MessageRecord],
     scope_collections: list[str] | None,
     grounding_mode: Literal["balanced", "strict"],
-    save_question: bool,
+    regenerating: str | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Answer one question, yielding (event, data). `prior` is the conversation as it
-    stood before the question."""
+    stood before the question; `regenerating` is that question's id if it is saved."""
     msg_id = container.conversations.new_message_id()
     cancelled = container.generations.start(msg_id, conv.id, user_id)
     try:
@@ -251,7 +263,7 @@ def _run_turn(
             prior=prior,
             scope_collections=scope_collections,
             grounding_mode=grounding_mode,
-            save_question=save_question,
+            regenerating=regenerating,
         )
     finally:
         container.generations.finish(msg_id)
@@ -262,8 +274,13 @@ def _save_unless_stopped(
     user_id: str,
     cancelled: threading.Event,
     message: MessageRecord,
-) -> bool:
-    """Save the answer, or an "interrupted" marker if stop arrived first."""
+    *,
+    regenerating: str | None,
+) -> Literal["saved", "stopped", "superseded"]:
+    """Save the answer, or an "interrupted" marker if stop arrived first.
+
+    `regenerating` is the id of the question being asked again. Its existing answer
+    is only replaced by a new answer, and only while it is still the latest question."""
     with container.generations.lock:
         stopped = cancelled.is_set()
         if stopped:
@@ -278,9 +295,19 @@ def _save_unless_stopped(
                 scope_collections=message.scope_collections,
                 grounding_mode=message.grounding_mode,
             )
-        container.conversations.add_message(message.conversation_id, user_id, message)
+        keep_old = False
+        superseded = False
+        if regenerating is not None:
+            current = container.conversations.require_owner(message.conversation_id, user_id)
+            questions = [m.id for m in current.messages if m.role == "user"]
+            superseded = questions[-1:] != [regenerating]
+            keep_old = stopped or message.refusal_type is not None
+        if not (keep_old or superseded):
+            container.conversations.add_message(message.conversation_id, user_id, message)
         container.generations.finish(message.id)
-    return not stopped
+    if stopped:
+        return "stopped"
+    return "superseded" if superseded else "saved"
 
 
 def _stopped_events(msg_id: str, title: str) -> Iterator[tuple[str, dict[str, Any]]]:
@@ -305,7 +332,7 @@ def _turn_events(
     prior: list[MessageRecord],
     scope_collections: list[str] | None,
     grounding_mode: Literal["balanced", "strict"],
-    save_question: bool,
+    regenerating: str | None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     conversation_id = conv.id
     yield _event("status", {"stage": "routing"})
@@ -316,7 +343,7 @@ def _turn_events(
     # search_index._scoped's collection_ids=None case). Resolve what this user
     # is actually allowed to read first, then intersect.
     allowed_collection_ids = container.collection_access.list_collections(user_id)
-    if scope_collections:
+    if scope_collections is not None:
         requested_collection_ids = set(scope_collections)
         collection_ids = [
             c for c in allowed_collection_ids if c in requested_collection_ids
@@ -327,7 +354,7 @@ def _turn_events(
     history = [m.content for m in prior if m.role == "user"]
     history_summary = _history_summary(prior)
     resolved_question = guarded_rewrite(question, history=history).query
-    if save_question:
+    if regenerating is None:
         user_msg = MessageRecord(
             id=container.conversations.new_message_id(),
             conversation_id=conversation_id,
@@ -335,7 +362,8 @@ def _turn_events(
             content=question,
             status="final",
         )
-        container.conversations.add_message(conversation_id, user_id, user_msg)
+        with container.generations.lock:
+            container.conversations.add_message(conversation_id, user_id, user_msg)
     conversation_title = container.conversations.require_owner(conversation_id, user_id).title
     yield _event(
         "conversation",
@@ -377,6 +405,7 @@ def _turn_events(
                 content="",
                 **asked_with,
             ),
+            regenerating=regenerating,
         )
         yield from _stopped_events(msg_id, conversation_title)
         return
@@ -408,35 +437,29 @@ def _turn_events(
             citations={},
             **asked_with,
         )
-        if not _save_unless_stopped(container, user_id, cancelled, assistant):
+        saved = _save_unless_stopped(
+            container, user_id, cancelled, assistant, regenerating=regenerating
+        )
+        if saved == "stopped":
             yield from _stopped_events(msg_id, conversation_title)
+            return
+        if saved == "superseded":
+            yield _event("final", {"id": msg_id, "status": "superseded"})
             return
         yield _event("refusal", refusal_payload)
         yield _event("final", refusal_payload)
         return
 
-    # The exact text each cited E-label carried in the model's context — not a
-    # fresh search, which returned the same top hit for every citation.
-    evidence_text = {
-        c.evidence_id: result.evidence_texts.get(c.evidence_id, c.title)
-        for c in result.citations
-    }
-    # Prefer citation texts from grounding sentences' evidence when available.
-    if result.grounding is not None:
-        for sent in result.grounding.sentences:
-            for eid in sent.evidence_ids:
-                evidence_text.setdefault(eid, sent.text)
+    # Exactly what was sent to the model, cited or not. Never substitute anything.
+    evidence_text = dict(result.evidence_texts)
 
-    snapshot_uris = store_evidence_snapshots(
-        container.evidence_snapshots, evidence_text or {"E1": question}
-    )
+    snapshot_uris = store_evidence_snapshots(container.evidence_snapshots, evidence_text)
     prompt = build_grounded_prompt(
         question=resolved_question,
         evidence=[
             EvidencePromptBlock(evidence_id=eid, text=text)
             for eid, text in evidence_text.items()
-        ]
-        or [EvidencePromptBlock(evidence_id="E1", text=question)],
+        ],
         history_summary=history_summary,
     )
     provider_name = "configured"
@@ -447,7 +470,7 @@ def _turn_events(
         model_name = active[0].models[0] if active[0].models else "configured"
     gen_record = build_generation_record(
         messages=prompt.messages,
-        evidence_ids=list(evidence_text.keys()) or ["E1"],
+        evidence_ids=list(evidence_text),
         evidence_uris=snapshot_uris,
         question=resolved_question,
         history_summary=history_summary,
@@ -463,7 +486,7 @@ def _turn_events(
     )
     recomputed = prompt_context_hash(
         messages=prompt.messages,
-        evidence_ids=list(evidence_text.keys()) or ["E1"],
+        evidence_ids=list(evidence_text),
         template_version=gen_record.prompt_template_version,
     )
     assert recomputed == gen_record.prompt_context_hash
@@ -551,8 +574,14 @@ def _turn_events(
         evidence_snapshot_uris=dict(snapshot_uris),
         **asked_with,
     )
-    if not _save_unless_stopped(container, user_id, cancelled, assistant):
+    saved = _save_unless_stopped(
+        container, user_id, cancelled, assistant, regenerating=regenerating
+    )
+    if saved == "stopped":
         yield from _stopped_events(msg_id, conversation_title)
+        return
+    if saved == "superseded":
+        yield _event("final", {"id": msg_id, "status": "superseded"})
         return
     for sentence in sentence_events:
         yield _event("sentence", sentence)
@@ -633,6 +662,11 @@ def regenerate_message(
     if any(m.role == "user" for m in messages[index + 1 :]):
         raise HTTPException(status_code=409, detail="only the latest answer can be regenerated")
     old = messages[index]
+    if old.grounding_mode is None:
+        raise HTTPException(
+            status_code=409,
+            detail="this answer's settings were not saved; ask the question again",
+        )
     final: dict[str, Any] = {}
     for event, data in _run_turn(
         container,
@@ -642,12 +676,15 @@ def regenerate_message(
         prior=messages[:asked],
         scope_collections=old.scope_collections,
         grounding_mode="strict" if old.grounding_mode == "strict" else "balanced",
-        save_question=False,
+        regenerating=messages[asked].id,
     ):
         if event == "final":
             final = data
+    if final["status"] == "superseded":
+        raise HTTPException(status_code=409, detail="a newer question was asked meanwhile")
     return {
-        "id": final["id"],
+        # A stop or refusal saves nothing: the earlier answer stays.
+        "id": message_id if final.get("refusal") else final["id"],
         "status": final["status"],
         "answer": final.get("answer", []),
         "refusal": final.get("refusal"),
@@ -682,8 +719,10 @@ def copy_with_citations(
         suffix = f" ({'; '.join(cite_bits)})" if cite_bits else ""
         text = _EVIDENCE_TAG.sub("", text).strip()
         # A tag written after the full stop arrives as a sentence of its own.
-        if not text and lines:
+        if re.search(r"\w", text):
+            lines.append(text + suffix)
+        elif lines and not lines[-1].endswith(suffix):
             lines[-1] += suffix
-        else:
-            lines.append((text + suffix).strip())
+        elif not lines and suffix:
+            lines.append(suffix.strip())
     return {"markdown": "\n\n".join(lines), "format": "markdown"}
