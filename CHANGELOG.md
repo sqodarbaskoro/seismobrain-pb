@@ -24,7 +24,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - An answer with no citation tags is no longer given an invented `[E1]`; its sentences are `no_citation`.
 - Stop cancels an answer still being generated. Regenerate asks the latest question again (409 for an older answer).
 - Saved history returns `trace` and `generation_record`.
-- Copy with citations leaves out a missing page instead of writing `p.None`.
+- Copy with citations leaves out a missing page instead of writing `p.None`, and drops raw `[E#]` tags.
+- Running database migrations no longer disables the process's existing loggers.
 - Signing in as a non-admin opens chat, not the admin-only onboarding page.
 - The chat API applies `grounding_mode` and reports real `supported` / `removed` counts.
 - Claims with wrong numbers or units, or that contradict their evidence, are no longer labelled supported.

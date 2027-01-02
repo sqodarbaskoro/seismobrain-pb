@@ -14,6 +14,7 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import Counter
@@ -73,6 +74,7 @@ def _sse(event_id: str, event: str, data: dict[str, Any]) -> str:
     return f"id: {event_id}\nevent: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+_EVIDENCE_TAG = re.compile(r"\s*\[E\d+\]", re.IGNORECASE)
 STOPPED_MESSAGE = "Stopped before an answer was produced."
 
 
@@ -665,7 +667,7 @@ def copy_with_citations(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if msg is None:
         raise HTTPException(status_code=404, detail="message not found")
-    lines = []
+    lines: list[str] = []
     for part in msg.answer:
         text = str(part.get("text", ""))
         cites = part.get("citations") or []
@@ -678,5 +680,10 @@ def copy_with_citations(
             bits = [str(title), str(section or ""), f"p.{page}" if page else ""]
             cite_bits.append(" ".join(b for b in bits if b))
         suffix = f" ({'; '.join(cite_bits)})" if cite_bits else ""
-        lines.append(text + suffix)
+        text = _EVIDENCE_TAG.sub("", text).strip()
+        # A tag written after the full stop arrives as a sentence of its own.
+        if not text and lines:
+            lines[-1] += suffix
+        else:
+            lines.append((text + suffix).strip())
     return {"markdown": "\n\n".join(lines), "format": "markdown"}

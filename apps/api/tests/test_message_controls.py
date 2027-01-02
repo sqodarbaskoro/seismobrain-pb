@@ -195,3 +195,26 @@ def test_copy_leaves_out_a_missing_page(container: AppContainer) -> None:
         f"/api/v1/conversations/{conv_id}/messages/m-no-page/copy", headers=headers
     )
     assert copied.json()["markdown"] == "Torque is 40 Nm. (Ops Manual)"
+
+
+def test_copy_drops_evidence_tags(container: AppContainer) -> None:
+    client, headers, conv_id = _start(container)
+    container.conversations.add_message(
+        conv_id,
+        "u1",
+        MessageRecord(
+            id="m-tags",
+            conversation_id=conv_id,
+            role="assistant",
+            content="",
+            answer=[
+                {"text": "Torque is 40 Nm [E1].", "citations": ["C1"]},
+                {"text": "[E1]", "citations": ["C1"]},
+            ],
+            citations={"C1": {"title": "Ops Manual", "page": 3}},
+        ),
+    )
+    copied = client.get(
+        f"/api/v1/conversations/{conv_id}/messages/m-tags/copy", headers=headers
+    )
+    assert copied.json()["markdown"] == "Torque is 40 Nm. (Ops Manual p.3) (Ops Manual p.3)"
