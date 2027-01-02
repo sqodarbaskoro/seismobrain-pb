@@ -252,8 +252,7 @@ class _PdfStubParser:
         return DocumentTree(
             title=PurePosixPath(filename).stem,
             format="pdf",
-            nodes=paragraphs
-            or [TreeNode(type="paragraph", text="(empty pdf fixture)")],
+            nodes=paragraphs,
         )
 
     @staticmethod
@@ -289,8 +288,4 @@ class _PdfStubParser:
             for chunk in re.findall(r"BT\s*/F\d+\s+\d+\s+Tf\s*\((.*?)\)\s*Tj\s*ET", text)
             if chunk.strip()
         ]
-        if not paragraphs:
-            # Fall back to any readable ASCII runs for minimal fixtures.
-            runs = re.findall(r"[A-Za-z][A-Za-z0-9 ,.;:'-]{3,}", text)
-            paragraphs = [TreeNode(type="paragraph", text=run) for run in runs[:20]]
         return paragraphs

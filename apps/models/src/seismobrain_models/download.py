@@ -26,6 +26,7 @@ from pathlib import Path
 
 from seismobrain_models.backends import FastEmbedBackend
 from seismobrain_models.config import ModelsSettings
+from seismobrain_models.nli import NliChecker
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -48,11 +49,15 @@ def main(argv: list[str] | None = None) -> int:
         # A real call proves the files load, not just that they downloaded.
         backend.rerank_scores("check", ["check"])
         backend.embed_query("check")
+        nli = NliChecker(model=settings.nli_model, cache_dir=args.cache_dir)
+        if settings.nli_model and not nli.load():
+            raise RuntimeError(f"entailment model {settings.nli_model} did not load")
     except Exception as exc:  # noqa: BLE001 — report and exit non-zero
         print(f"FAIL: could not download/load models: {exc}", file=sys.stderr)
         return 1
     print(
-        f"OK: {args.embed_model} + {args.rerank_model} ready in {args.cache_dir} "
+        f"OK: {args.embed_model} + {args.rerank_model} + {settings.nli_model or 'no NLI'} "
+        f"ready in {args.cache_dir} "
         f"({time.monotonic() - started:.1f}s)"
     )
     return 0

@@ -21,7 +21,23 @@ from seismobrain_adapters.llm.strategies import (
 )
 from seismobrain_adapters.llm.transport import JsonHttpTransport
 from seismobrain_api.admin_catalog import ProviderRecord
+from seismobrain_core.egress_policy import EgressPolicy, decide_egress
 from seismobrain_core.ports.llm_provider import LLMMessage, LLMProviderKind
+
+AIR_GAPPED_BLOCKED = "AIR_GAPPED is on: only local Ollama / vLLM providers can be called"
+
+
+def allowed_by_air_gap(record: ProviderRecord, *, air_gapped: bool) -> bool:
+    """Under AIR_GAPPED a provider must be a local kind and declared local."""
+    if not air_gapped:
+        return True
+    decision = decide_egress(
+        policy=EgressPolicy.OPEN,
+        provider=LLMProviderKind(record.kind),
+        model_id=record.models[0],
+        air_gapped=True,
+    )
+    return decision.allowed and record.locality == "local"
 
 
 def build_strategy(
@@ -53,12 +69,15 @@ def probe_provider(
     *,
     api_key: str,
     transport: JsonHttpTransport,
+    air_gapped: bool = False,
 ) -> dict[str, object]:
     """Run a minimal completion against the configured provider."""
     if not record.models:
         return {"ok": False, "error": "no models configured"}
     if not record.base_url:
         return {"ok": False, "error": "base_url required"}
+    if not allowed_by_air_gap(record, air_gapped=air_gapped):
+        return {"ok": False, "error": AIR_GAPPED_BLOCKED}
     try:
         strategy = build_strategy(
             kind=record.kind,
@@ -74,5 +93,8 @@ def probe_provider(
             max_tokens=8,
         )
     except Exception as exc:  # noqa: BLE001 — surface connection errors to admin UI
-        return {"ok": False, "error": str(exc)}
+        error = str(exc)
+        if api_key:
+            error = error.replace(api_key, "***")
+        return {"ok": False, "error": error}
     return {"ok": True}

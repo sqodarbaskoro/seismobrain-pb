@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
+from seismobrain_core.numeric_guard import check_numeric_consistency
 from seismobrain_core.ports.model_gateway import ModelGateway
 from seismobrain_core.sentence_tag_validation import ValidatedSentence
 
@@ -60,7 +61,12 @@ def verify_sentences(
         for eid in sentence.evidence_ids:
             claim = claim.replace(f"[{eid}]", "")
         label = gateway.verify(claim.strip(), joined, model_id=model_id)
-        if label not in SUPPORT_LABELS:
+        # The contextual header ("Document: ... | Section: 3.2") is not evidence for
+        # a quantity.
+        body = "\n".join(
+            line for line in joined.splitlines() if not line.startswith("Document: ")
+        )
+        if label not in SUPPORT_LABELS or not check_numeric_consistency(claim, body).ok:
             label = "unsupported"
         out.append(
             VerifiedSentence(

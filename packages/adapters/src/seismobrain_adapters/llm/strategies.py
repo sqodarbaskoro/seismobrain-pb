@@ -170,11 +170,12 @@ class GeminiProvider:
         }
         if seed is not None:
             body["generationConfig"]["seed"] = seed
-        url = (
-            f"{self._base_url}/v1beta/models/{model_id}:generateContent"
-            f"?key={self._api_key}"
+        # The key goes in a header: URLs end up in error messages and logs.
+        data = self._transport.post_json(
+            f"{self._base_url}/v1beta/models/{model_id}:generateContent",
+            headers={"x-goog-api-key": self._api_key},
+            body=body,
         )
-        data = self._transport.post_json(url, headers={}, body=body)
         candidates = data.get("candidates", [])
         text = ""
         if candidates:

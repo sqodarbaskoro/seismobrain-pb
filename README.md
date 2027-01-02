@@ -6,7 +6,7 @@ Built by [Sri Yanto Qodarbaskoro](https://www.linkedin.com/in/sqodarbaskoro/) at
 
 > **Project status: pre-1.0 (`0.1.0`)**
 >
-> The architecture, access controls, grounding pipeline, and evaluation framework are implemented. The Starter tier currently uses lightweight deterministic components for embeddings, reranking, and claim verification. Review [Implementation status](#implementation-status) before evaluating retrieval or answer quality.
+> The architecture, access controls, grounding pipeline, and evaluation framework are implemented. The Starter tier runs small CPU models for embeddings, reranking, and contradiction detection; claim verification is still a basic check, not proof. Review [Implementation status](#implementation-status) before evaluating retrieval or answer quality.
 
 ## Table of contents
 
@@ -27,7 +27,7 @@ Built by [Sri Yanto Qodarbaskoro](https://www.linkedin.com/in/sqodarbaskoro/) at
 ## What SeismoBrain provides
 
 - **Evidence-grounded answers:** The language model references evidence IDs. The server converts those IDs into document, section, and page citations.
-- **Sentence-level verification:** Every generated sentence is checked against its cited evidence. Balanced mode labels unsupported content, while strict mode removes it.
+- **Sentence-level verification:** Every generated sentence is checked against its cited evidence. Balanced mode labels weak sentences; strict mode (`"grounding_mode": "strict"` in the chat API; no UI control yet) keeps only supported ones. The checks can miss errors and can reject correct paraphrases.
 - **Typed refusals:** The API distinguishes `no_evidence`, `insufficient_evidence`, `out_of_scope`, `policy_blocked`, and `provider_error` results.
 - **Authorization-aware retrieval:** Every retrieval request is limited to the collections the user may read before anything is scored, and fails closed when no collection is readable.
 - **Hybrid search:** Keyword search (exact terms, error codes, part numbers) and semantic search (questions phrased differently from the documents) are fused, then a cross-encoder reranks the candidates. Both run on CPU without a GPU or PyTorch.
@@ -161,7 +161,7 @@ The main stages are:
 5. **Reranking and gating:** A cross-encoder reranks the top 50 candidates and keeps 20. The answerability gate then refuses requests that no accessible chunk relates to, before any model call. On-topic questions the documents do not answer are caught later by the model's insufficient-evidence reply and sentence verification.
 6. **Evidence construction:** Diverse passages and relevant section context are assigned stable evidence IDs such as `E1` and `E2`.
 7. **Grounded generation:** The provider receives the question and evidence context. It references evidence IDs rather than creating citation text.
-8. **Verification:** Sentence tags, factual support, and numeric claims are checked before release.
+8. **Verification:** Sentence tags, word overlap with the cited text, numbers with their units, and contradictions are checked before release.
 9. **Citation rendering:** The server maps evidence IDs to trusted document metadata and stores an evidence snapshot for traceability.
 
 This design separates retrieval, generation, verification, and citation rendering. That separation makes failures observable and prevents the model from authoring its own provenance. Details, measurements and open work: [docs/architecture/retrieval-pipeline.md](docs/architecture/retrieval-pipeline.md).
@@ -207,12 +207,12 @@ The current code and the target design are intentionally documented separately. 
 | Dense embeddings | `BAAI/bge-small-en-v1.5` (384 dims) via fastembed / ONNX Runtime on CPU, no PyTorch; keyword-only fallback while the model is unavailable |
 | Reranker | Cross-encoder `Xenova/ms-marco-MiniLM-L-6-v2` via fastembed (~10 ms per candidate on a laptop-class CPU) |
 | Answerability gate | Refuses before generation only when neither embedding similarity nor the reranker connects the question to an accessible chunk (calibrated in `eval/results/answerability-gate-v1.md`); word-overlap fallback without the models |
-| Claim verifier | Lightweight lexical implementation |
+| Claim verifier | Word overlap, a number and unit check, and a `cross-encoder/nli-MiniLM2-L6-H768` contradiction check that can only lower a label |
 | Parsing | `pypdf` for PDF; standard-library structural parsers for DOCX, PPTX, XLSX, ODT, and HTML (headings, tables, captions, slide and page numbers); no OCR or layout analysis |
 | Vector database | Qdrant adapters exist, but the current Starter API path does not use them |
 | Language model | A real provider or compatible local endpoint supplied by the operator |
 
-Model files (~150 MB) are downloaded once by `npm run setup` (or `npm run models:download`) into `data/models`. Until they load, ingestion and chat keep working with keyword-only retrieval and a lexical reranker; `GET /ready` reports `"retrieval": "hybrid"` or `"keyword_only"`. Documents indexed while the models were unavailable, or before this version, are embedded automatically once the models load.
+Model files (~480 MB) are downloaded once by `npm run setup` (or `npm run models:download`) into `data/models`. Until they load, ingestion and chat keep working with keyword-only retrieval and a lexical reranker; `GET /ready` reports `"retrieval": "hybrid"` or `"keyword_only"`. Documents indexed while the models were unavailable, or before this version, are embedded automatically once the models load. The contradiction model loads separately: without it retrieval is unaffected, and only a simple negation check stands in.
 
 `npm run eval:retrieval` compares keyword-only, hybrid and reranked retrieval on a small labelled set (`eval/datasets/starter-retrieval-v1`); results are in [eval/results/starter-retrieval-v1.md](eval/results/starter-retrieval-v1.md). The set is small and was written together with its questions, so treat it as a comparison between configurations rather than a quality benchmark.
 
@@ -255,8 +255,9 @@ Run each `node -e ...` command separately and copy its output into `JWT_SECRET` 
 | `CHAT_RATE_LIMIT_PER_MIN` | `30` | Chat requests allowed per minute |
 | `UPLOAD_RATE_LIMIT_PER_HOUR` | `60` | Upload requests allowed per hour |
 | `UPLOAD_MAX_BYTES` | `209715200` | Maximum upload size, equal to 200 MiB |
-| `AIR_GAPPED` | `false` | Blocks outbound network access when enabled; models are then loaded only from the local cache |
+| `AIR_GAPPED` | `false` | Chat and provider tests call only Ollama / vLLM providers marked local; models are loaded only from the local cache. It is not a network firewall |
 | `SB_MODELS_BACKEND` | `fastembed` | `fastembed` for real embeddings and reranking, `deterministic` for offline tests (keyword-only retrieval) |
+| `SB_MODELS_NLI_MODEL` | `cross-encoder/nli-MiniLM2-L6-H768` | Contradiction check model; empty disables it. Other models must use the same label order and ONNX layout |
 | `SB_MODELS_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Any fastembed text-embedding model; changing it re-embeds existing chunks at startup |
 | `SB_MODELS_RERANK_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Any fastembed cross-encoder |
 | `SB_MODELS_CACHE_DIR` | `<SB_DATA_DIR>/models` | Where model files are stored |

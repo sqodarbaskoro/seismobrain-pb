@@ -4,12 +4,23 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed (breaking)
+- `X-User-Id` / `X-System-Role` headers no longer identify a caller. Every request needs a Bearer token or API key.
+- Strict grounding releases only `supported` sentences.
+- A new contradiction model (~330 MB) is downloaded with the others. Air-gapped hosts need it copied into `data/models`.
+- `chunker-v4`: existing documents are re-ingested once at startup, which removes PDF internals indexed from scanned files.
+
 ### Security
+- `AIR_GAPPED=true` now stops chat and provider tests from calling external providers.
+- The Gemini API key is sent in a header instead of the URL, and is redacted from provider test errors.
 - Requests with an unexpected `Host` header are rejected (DNS rebinding). If you reach the service by another name or LAN address, set `PUBLIC_URL` or `ALLOWED_HOSTS`.
 - Posting and promoting feedback now require login.
 - Updated npm dependencies with published advisories, including `react-router-dom` 7.18.8.
 
 ### Fixed
+- The chat API applies `grounding_mode` and reports real `supported` / `removed` counts.
+- Claims with wrong numbers or units, or that contradict their evidence, are no longer labelled supported.
+- A PDF without a text layer fails ingestion with an OCR message instead of indexing its internal structure.
 - The audit log, search, export, resource and traffic routes accept login tokens.
 
 ### Added

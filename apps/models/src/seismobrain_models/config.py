@@ -27,6 +27,7 @@ from seismobrain_models.backends import (
     ModelBackend,
     ResilientBackend,
 )
+from seismobrain_models.nli import DEFAULT_NLI_MODEL, NliChecker
 
 
 def default_device(*, tier: str = "starter") -> Literal["cpu"]:
@@ -46,6 +47,8 @@ class ModelsSettings(BaseSettings):
     backend: Literal["fastembed", "deterministic"] = "fastembed"
     embed_model: str = DEFAULT_EMBED_MODEL
     rerank_model: str = DEFAULT_RERANK_MODEL
+    # Entailment model for claim verification; empty disables it.
+    nli_model: str = DEFAULT_NLI_MODEL
     # Where model files are downloaded / looked up. Unset: <SB_DATA_DIR>/models.
     cache_dir: Path | None = None
     threads: int | None = None
@@ -79,4 +82,12 @@ def build_backend(
             gate_min_rerank_score=cfg.gate_min_rerank_score,
         ),
         fallback=DeterministicBackend(dim=cfg.embed_dim),
+        nli=NliChecker(
+            model=cfg.nli_model,
+            cache_dir=cache_dir,
+            offline=cfg.offline or air_gapped,
+            threads=cfg.threads,
+        )
+        if cfg.nli_model
+        else None,
     )

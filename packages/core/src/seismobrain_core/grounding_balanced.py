@@ -39,6 +39,7 @@ class GroundingResult:
     sentences: tuple[ReleasedSentence, ...]
     banner: str | None
     mode: GroundingMode
+    removed: int = 0
 
 
 def apply_grounding(
@@ -46,11 +47,12 @@ def apply_grounding(
     *,
     mode: GroundingMode = GroundingMode.BALANCED,
 ) -> GroundingResult:
-    """Release only after verification; balanced keeps unsupported with badge."""
+    """Release only after verification. Balanced keeps everything and badges weak
+    sentences; strict releases only supported ones."""
     released: list[ReleasedSentence] = []
     unsupported_count = 0
     for item in verified:
-        if mode is GroundingMode.STRICT and item.label == "unsupported":
+        if mode is GroundingMode.STRICT and item.label != "supported":
             continue
         warning = item.label in {"unsupported", "partial", "no_citation"}
         if item.label == "unsupported":
@@ -69,4 +71,9 @@ def apply_grounding(
         banner = "Parts of this answer could not be verified"
     if mode is GroundingMode.STRICT and not released:
         banner = "insufficient_evidence"
-    return GroundingResult(sentences=tuple(released), banner=banner, mode=mode)
+    return GroundingResult(
+        sentences=tuple(released),
+        banner=banner,
+        mode=mode,
+        removed=len(verified) - len(released),
+    )
