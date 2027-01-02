@@ -251,7 +251,19 @@ def _run_turn(
     """Answer one question, yielding (event, data). `prior` is the conversation as it
     stood before the question; `regenerating` is that question's id if it is saved."""
     msg_id = container.conversations.new_message_id()
-    cancelled = container.generations.start(msg_id, conv.id, user_id)
+    marker = None
+    if regenerating is None:
+        marker = MessageRecord(
+            id=msg_id,
+            conversation_id=conv.id,
+            role="assistant",
+            content=STOPPED_MESSAGE,
+            status="interrupted",
+            refusal_type="interrupted",
+            scope_collections=scope_collections,
+            grounding_mode=grounding_mode,
+        )
+    cancelled = container.generations.start(msg_id, conv.id, user_id, marker)
     try:
         yield from _turn_events(
             container,
@@ -277,32 +289,20 @@ def _save_unless_stopped(
     *,
     regenerating: str | None,
 ) -> Literal["saved", "stopped", "superseded"]:
-    """Save the answer, or an "interrupted" marker if stop arrived first.
+    """Save the answer unless stop arrived first (stop saves its own marker).
 
     `regenerating` is the id of the question being asked again. Its existing answer
     is only replaced by a new answer, and only while it is still the latest question."""
     with container.generations.lock:
         stopped = cancelled.is_set()
-        if stopped:
-            message = MessageRecord(
-                id=message.id,
-                conversation_id=message.conversation_id,
-                role="assistant",
-                content=STOPPED_MESSAGE,
-                status="interrupted",
-                refusal_type="interrupted",
-                trace=message.trace,
-                scope_collections=message.scope_collections,
-                grounding_mode=message.grounding_mode,
-            )
-        keep_old = False
         superseded = False
+        keep_old = False
         if regenerating is not None:
             current = container.conversations.require_owner(message.conversation_id, user_id)
             questions = [m.id for m in current.messages if m.role == "user"]
             superseded = questions[-1:] != [regenerating]
-            keep_old = stopped or message.refusal_type is not None
-        if not (keep_old or superseded):
+            keep_old = message.refusal_type is not None
+        if not (stopped or superseded or keep_old):
             container.conversations.add_message(message.conversation_id, user_id, message)
         container.generations.finish(message.id)
     if stopped:
@@ -394,19 +394,6 @@ def _turn_events(
         "grounding_mode": grounding_mode,
     }
     if cancelled.is_set():
-        _save_unless_stopped(
-            container,
-            user_id,
-            cancelled,
-            MessageRecord(
-                id=msg_id,
-                conversation_id=conversation_id,
-                role="assistant",
-                content="",
-                **asked_with,
-            ),
-            regenerating=regenerating,
-        )
         yield from _stopped_events(msg_id, conversation_title)
         return
     yield _event("trace", trace)
@@ -625,12 +612,20 @@ def _turn_events(
 def stop_message(
     conversation_id: str, message_id: str, request: Request
 ) -> dict[str, Any]:
-    """Cancel an answer that is still being generated. A provider call already in
-    flight runs to completion, but its answer is discarded."""
+    """Cancel an answer that is still being generated and record it as stopped. A
+    provider call already in flight runs to completion, but its answer is discarded."""
     user_id = _user_id(request)
     container = _container(request)
-    if container.generations.cancel(message_id, conversation_id, user_id):
-        return {"id": message_id, "status": "interrupted"}
+    def save_marker() -> None:
+        marker = container.generations.markers.get(message_id)
+        if marker is not None:
+            container.conversations.add_message(conversation_id, user_id, marker)
+
+    try:
+        if container.generations.cancel(message_id, conversation_id, user_id, save_marker):
+            return {"id": message_id, "status": "interrupted"}
+    except PermissionError as exc:  # the chat was deleted while generating
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     try:
         msg = container.conversations.get_message(conversation_id, message_id, user_id)
     except PermissionError as exc:

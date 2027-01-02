@@ -20,7 +20,11 @@ All notable changes to this project are documented here. The format follows [Kee
 - Posting and promoting feedback now require login.
 - Updated npm dependencies with published advisories, including `react-router-dom` 7.18.8.
 
+### Added
+- Stop and Regenerate buttons in chat.
+
 ### Fixed
+- The Compose file starts one API worker by default. Conversations and stop requests are not shared between processes.
 - An answer with no citation tags is no longer given an invented `[E1]`; its sentences are `no_citation`.
 - Stop cancels an answer still being generated. Regenerate asks the latest question again (409 for an older answer).
 - Saved history returns `trace` and `generation_record`.

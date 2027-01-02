@@ -30,5 +30,12 @@ test("login smoke via UI", async ({ page }) => {
   await page.getByLabel("Email").fill(email);
   await page.getByLabel("Password").fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
+  // The seeded admin already exists, so this account is not an admin.
+  await expect(page).toHaveURL(/\/chat/);
+
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(process.env.E2E_ADMIN_EMAIL || "admin@example.com");
+  await page.getByLabel("Password").fill(process.env.E2E_ADMIN_PASSWORD || "e2e-admin-pass-12");
+  await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).toHaveURL(/\/onboarding/);
 });

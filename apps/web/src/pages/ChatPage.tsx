@@ -147,6 +147,13 @@ export function ChatPage() {
   }, [input]);
 
   const [selectedWorkspaceId, setSelectedWorkspaceId] = useState<string | null>(null);
+  const [stoppable, setStoppable] = useState<{
+    conversationId: string;
+    messageId: string;
+    controller: AbortController;
+  } | null>(null);
+  const [regenerating, setRegenerating] = useState(false);
+  const inFlight = useRef<AbortController | null>(null);
   const [selectedCollectionIds, setSelectedCollectionIds] = useState<string[]>([]);
   const [scopePickerOpen, setScopePickerOpen] = useState(false);
 
@@ -267,6 +274,66 @@ export function ChatPage() {
     return created.id;
   }
 
+  async function stop() {
+    if (!stoppable) return;
+    const active = stoppable;
+    const { conversationId, messageId, controller } = active;
+    setStoppable(null);
+    try {
+      const stopped = await apiJson<{ status: string }>(
+        `/api/v1/conversations/${conversationId}/messages/${messageId}/stop`,
+        { method: "POST" },
+      );
+      // Anything else means the answer was already saved: let the stream deliver it.
+      if (stopped.status !== "interrupted") return;
+      const message = "Stopped before an answer was produced.";
+      setTurns((prev) => [
+        ...prev.slice(0, -1),
+        {
+          ...prev[prev.length - 1],
+          sentences: [{ text: message, evidence: [], support: "interrupted" }],
+          refusalType: "interrupted",
+          messageId,
+        },
+      ]);
+      setLastMessageId(messageId);
+      // Do not wait for the provider call the server is still running.
+      controller.abort();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Could not stop the answer");
+      // Still generating: offer Stop again, unless the stream has ended meanwhile.
+      if (inFlight.current === controller) setStoppable(active);
+    }
+  }
+
+  async function regenerate(messageId: string) {
+    if (!activeId || busy || loading) return;
+    setBusy(true);
+    setRegenerating(true);
+    setError(null);
+    try {
+      const result = await apiJson<{ refusal?: { message: string } | null }>(
+        `/api/v1/conversations/${activeId}/messages/${messageId}/regenerate`,
+        { method: "POST" },
+      );
+      if (result.refusal) {
+        setError(`${result.refusal.message} The previous answer is unchanged.`);
+        return;
+      }
+      const restored = restoreHistory(
+        await apiJson<ConversationHistory>(`/api/v1/conversations/${activeId}/messages`),
+      );
+      setTurns(restored.turns);
+      setLastMessageId(restored.lastMessageId);
+      setViewerEvidence(null);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.detail : "Could not regenerate the answer");
+    } finally {
+      setBusy(false);
+      setRegenerating(false);
+    }
+  }
+
   async function send() {
     const q = input.trim();
     if (!q || busy || loading) return;
@@ -290,6 +357,8 @@ export function ChatPage() {
     setViewerTurn(turnIndex);
     setViewerEvidence(null);
     setStage(null);
+    const controller = new AbortController();
+    inFlight.current = controller;
     const updateLastTurn = (patch: Partial<Turn>) => {
       setTurns((prev) => {
         const next = [...prev];
@@ -303,6 +372,7 @@ export function ChatPage() {
       const token = getAccessToken();
       const res = await apiFetch(`/api/v1/conversations/${convId}/messages`, {
         method: "POST",
+        signal: controller.signal,
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         body: JSON.stringify({
           content: q,
@@ -338,6 +408,9 @@ export function ChatPage() {
           if (event === "conversation" && typeof payload.title === "string") {
             const title = payload.title;
             setConversations((prev) => prev.map((c) => c.id === convId ? { ...c, title } : c));
+          }
+          if (event === "conversation" && typeof payload.message_id === "string") {
+            setStoppable({ conversationId: convId, messageId: payload.message_id, controller });
           }
           if (event === "status" && typeof payload.stage === "string") {
             setStage(payload.stage);
@@ -412,8 +485,12 @@ export function ChatPage() {
         }
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Send failed");
+      if (!controller.signal.aborted) {
+        setError(err instanceof ApiError ? err.detail : "Send failed");
+      }
     } finally {
+      if (inFlight.current === controller) inFlight.current = null;
+      setStoppable(null);
       setBusy(false);
       setResponding(false);
       setStage(null);
@@ -623,7 +700,8 @@ export function ChatPage() {
             >
               Why this answer
             </button>
-            {lastMessageId ? (
+            {/* A refusal has nothing to copy, and copying it would empty the clipboard. */}
+            {lastMessageId && !turns[turns.length - 1]?.refusalType ? (
               <button type="button" className="text-xs underline" onClick={() => void onCopy()}>
                 Copy
               </button>
@@ -794,6 +872,19 @@ export function ChatPage() {
                         ) : null}
                       </div>
                     ) : null}
+                    {index === turns.length - 1 && turn.messageId && !busy ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => void regenerate(turn.messageId as string)}
+                      >
+                        Regenerate
+                      </Button>
+                    ) : null}
+                    {regenerating && index === turns.length - 1 ? (
+                      <p role="status" className="text-xs text-muted-foreground">Regenerating…</p>
+                    ) : null}
                     {responding && index === turns.length - 1 ? (
                       <ChatThinking streaming={turn.sentences.length > 0} stage={stage} />
                     ) : null}
@@ -831,6 +922,11 @@ export function ChatPage() {
                 placeholder="Ask about your documents…"
                 disabled={busy || loading}
               />
+              {stoppable ? (
+                <Button type="button" variant="outline" onClick={() => void stop()}>
+                  Stop
+                </Button>
+              ) : null}
               <button
                 type="submit"
                 className="rounded bg-primary px-4 py-2 text-sm text-primary-foreground disabled:opacity-60"

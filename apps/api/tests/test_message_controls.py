@@ -127,6 +127,9 @@ def test_stop_during_generation_discards_the_answer(
                 headers=headers,
             ).json()["status"]
         )
+        # Recorded at once, not when the provider call eventually returns.
+        saved = _assistants(container, conv_id)
+        assert [(m.status, m.grounding_mode) for m in saved] == [("interrupted", "balanced")]
         return result
 
     monkeypatch.setattr(conversations_route, "run_conversation_doc_qa", stop_midway)
@@ -136,7 +139,7 @@ def test_stop_during_generation_discards_the_answer(
     assert "event: sentence" not in stream
     conv = container.conversations.get(conv_id)
     assert conv is not None
-    assert conv.messages[-1].status == "interrupted"
+    assert [m.status for m in conv.messages] == ["final", "interrupted"]
     assert conv.messages[-1].answer == []
     assert container.generations._running == {}
 
@@ -365,3 +368,12 @@ def test_history_summary_skips_stopped_and_superseded_answers() -> None:
         ]
     )
     assert summary == "user: q1\nassistant: new\nuser: q2"
+
+
+def test_stop_on_a_chat_deleted_meanwhile_is_not_found(container: AppContainer) -> None:
+    client, headers, conv_id = _start(container)
+    marker = MessageRecord(id="m1", conversation_id=conv_id, role="assistant", content="x")
+    container.generations.start("m1", conv_id, "u1", marker)
+    container.conversations.delete(conv_id, "u1")
+    url = f"/api/v1/conversations/{conv_id}/messages/m1/stop"
+    assert client.post(url, headers=headers).status_code == 404

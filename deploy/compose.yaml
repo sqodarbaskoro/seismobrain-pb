@@ -114,7 +114,9 @@ services:
     <<: *app
     image: seismobrain/api:0.0.0@sha256:f3f35e514cf207a582e2ed249cea19e300f56299c2984df4b533295861241bbd
     profiles: [core]
-    command: ["seismobrain", "serve", "--workers", "${API_WORKERS:-2}"]
+    # One worker: conversations and stop requests are held in the API process, so
+    # a second one would not see them.
+    command: ["seismobrain", "serve", "--workers", "${API_WORKERS:-1}"]
     depends_on:
       migrate:
         condition: service_completed_successfully
