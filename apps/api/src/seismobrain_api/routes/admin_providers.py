@@ -139,4 +139,5 @@ def test_provider(provider_id: str, request: Request) -> dict[str, object]:
         record,
         api_key=plaintext.decode(),
         transport=container.llm_transport,
+        air_gapped=container.settings.air_gapped,
     )

@@ -12,7 +12,8 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 `FastEmbedBackend` runs a small bi-encoder (default BAAI/bge-small-en-v1.5, 384 dims)
 and a cross-encoder reranker (default Xenova/ms-marco-MiniLM-L-6-v2) through ONNX
-Runtime: no PyTorch, CPU only, about 150 MB of model files.
+Runtime: no PyTorch, CPU only, about 150 MB of model files
+(the entailment model in `nli.py` adds about 330 MB).
 
 `DeterministicBackend` is the previous hash/lexical stand-in. It reports
 `supports_dense = False`, so callers never index or search its hash vectors as if
@@ -34,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from seismobrain_models.nli import NliChecker
 from seismobrain_models.runtime import dense_embed, rerank
 
 _log = logging.getLogger(__name__)
@@ -200,6 +202,8 @@ class ResilientBackend:
     primary: FastEmbedBackend
     fallback: DeterministicBackend = field(default_factory=DeterministicBackend)
     retry_seconds: float = 300.0
+    # Loads on its own: without it retrieval still works.
+    nli: NliChecker | None = None
     _ready: bool = field(default=False, init=False)
     _failed_at: float | None = field(default=None, init=False)
     _error: str | None = field(default=None, init=False)
@@ -305,15 +309,23 @@ class ResilientBackend:
     def warm_up(self) -> None:
         """Load now (blocking); after an earlier failure, try again immediately."""
         self._load_once()
+        if self.nli is not None:
+            self.nli.load()
+
+    def contradicts(self, claim: str, evidence: str) -> bool | None:
+        return None if self.nli is None else self.nli.contradicts(claim, evidence)
 
     def status(self) -> dict[str, object]:
-        return {
+        status: dict[str, object] = {
             "backend": self.primary.name if self._ready else self.fallback.name,
             "dense": self._ready,
             "embed_model": self.primary.embed_model,
             "rerank_model": self.primary.rerank_model,
             "error": self._error,
         }
+        if self.nli is not None:
+            status["nli"] = self.nli.ready
+        return status
 
     @property
     def name(self) -> str:

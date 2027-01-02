@@ -82,7 +82,7 @@ function ensureEnv() {
 }
 
 function downloadModels() {
-  // Embedding + reranker models (~150 MB, once). Not fatal: without them the app
+  // Embedding + reranker models (~480 MB, once). Not fatal: without them the app
   // starts with BM25-only retrieval and fetches the models on first start instead.
   const result = spawnSync("uv", ["run", "python", "-m", "seismobrain_models.download"], {
     cwd: root,

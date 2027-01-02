@@ -16,6 +16,10 @@ class Execution(Protocol):
 current_execution: ContextVar[Execution | None] = ContextVar("job_execution", default=None)
 
 
+class NoExtractableText(ValueError):
+    """The file parsed but held no text, e.g. a scanned PDF without OCR."""
+
+
 @contextmanager
 def ingestion_stage(name: str) -> Iterator[dict[str, int]]:
     execution = current_execution.get()

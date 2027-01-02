@@ -24,13 +24,14 @@ from seismobrain_adapters.llm.strategies import (
 )
 from seismobrain_adapters.models.in_process import InProcessModelGateway
 from seismobrain_api.container import AppContainer
-from seismobrain_api.provider_test import build_strategy
+from seismobrain_api.provider_test import allowed_by_air_gap, build_strategy
 from seismobrain_api.search_index import IndexedHit
 from seismobrain_core.answerability import SemanticGateInput
 from seismobrain_core.citation_renderer import CitationMetadata
 from seismobrain_core.context_builder import EvidenceItem, build_context
 from seismobrain_core.doc_qa import DEFAULT_MAX_CONTEXT_TOKENS, DocQaResult, run_doc_qa
 from seismobrain_core.envelope import EnvelopeCipher
+from seismobrain_core.grounding_balanced import GroundingMode
 from seismobrain_core.ports.llm_provider import LLMCompletion, LLMMessage
 from seismobrain_core.router import RouteClass
 from seismobrain_core.typed_refusals import RefusalType, make_refusal
@@ -58,7 +59,10 @@ def _provider_candidates(
     records = [
         p
         for p in container.admin_catalog.list_providers()
-        if p.kind in _LLM_KINDS and p.models and p.base_url
+        if p.kind in _LLM_KINDS
+        and p.models
+        and p.base_url
+        and allowed_by_air_gap(p, air_gapped=container.settings.air_gapped)
     ]
     candidates: list[tuple[_ProviderStrategy, str, str]] = []
     for record in reversed(records):
@@ -85,6 +89,7 @@ def run_conversation_doc_qa(
     question: str,
     collection_ids: list[str] | None = None,
     history_summary: str = "",
+    mode: GroundingMode = GroundingMode.BALANCED,
 ) -> DocQaResult:
     """`collection_ids` is trusted as-is: the caller (the chat route) must already
     have resolved it to the collections this user is allowed to read, e.g. via
@@ -208,6 +213,7 @@ def run_conversation_doc_qa(
         gateway=gateway,
         citation_meta=citation_meta,
         history_summary=history_summary,
+        mode=mode,
         # Must match the build_context() call above — that's what keeps
         # citation_meta's E-labels aligned with the ones run_doc_qa assigns.
         max_context_tokens=DEFAULT_MAX_CONTEXT_TOKENS,

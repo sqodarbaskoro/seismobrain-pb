@@ -41,7 +41,7 @@ def _container(request: Request) -> AppContainer:
 
 
 def resolve_principal(request: Request) -> AuthPrincipal:
-    """Prefer Authorization Bearer; fall back to X-User-Id / X-System-Role for tests."""
+    """Identify the caller from a verified Authorization: Bearer token."""
     container = _container(request)
     auth = request.headers.get("Authorization", "")
     if auth.startswith("Bearer "):
@@ -69,24 +69,13 @@ def resolve_principal(request: Request) -> AuthPrincipal:
             name=user.name,
         )
 
-    user_id_header = request.headers.get("X-User-Id")
-    role_raw = request.headers.get("X-System-Role", SystemRole.USER.value)
-    try:
-        role = SystemRole(role_raw)
-    except ValueError as exc:
-        raise HTTPException(status_code=401, detail="invalid system role") from exc
-    # Test helpers historically sent X-System-Role alone for admin routes.
-    if not user_id_header:
-        if role is SystemRole.SYSTEM_ADMIN:
-            return AuthPrincipal(user_id="test-admin", system_role=role)
-        raise HTTPException(status_code=401, detail="authentication required")
-    user = container.user_store.get_by_id(user_id_header)
-    return AuthPrincipal(
-        user_id=user_id_header,
-        system_role=role,
-        email=user.email if user else None,
-        name=user.name if user else None,
-    )
+    return _principal_without_token(request)
+
+
+def _principal_without_token(request: Request) -> AuthPrincipal:
+    """A request with no Bearer token is anonymous. Identity headers sent by a
+    client are never trusted; the API tests replace this function to fake logins."""
+    raise HTTPException(status_code=401, detail="authentication required")
 
 
 def resolve_scoped_principal(request: Request, *, required_scope: str) -> AuthPrincipal:
@@ -95,7 +84,7 @@ def resolve_scoped_principal(request: Request, *, required_scope: str) -> AuthPr
     access (T04.1's scope table) — every other route stays on `resolve_principal`
     and is therefore API-key-blind by construction, not by a denylist.
 
-    An `sbpat_` credential never falls back to JWT or test-helper headers: it is
+    An `sbpat_` credential never falls back to a JWT: it is
     either accepted on its own or rejected outright.
     """
     auth = request.headers.get("Authorization", "")

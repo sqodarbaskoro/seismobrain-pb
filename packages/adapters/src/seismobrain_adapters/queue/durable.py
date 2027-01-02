@@ -17,7 +17,7 @@ from seismobrain_core.ingestion_jobs import (
     JobStatus,
     JobStopped,
 )
-from seismobrain_core.job_execution import current_execution
+from seismobrain_core.job_execution import NoExtractableText, current_execution
 from seismobrain_core.ports import JobHandler
 
 logger = logging.getLogger(__name__)
@@ -41,6 +41,8 @@ def safe_error(exc: Exception) -> str:
         return "Source file is missing. Restore the uploaded file before retrying."
     if isinstance(exc, PermissionError):
         return "Source or index access was denied. Check storage permissions."
+    if isinstance(exc, NoExtractableText):
+        return "No text could be extracted. Scanned documents need OCR before upload."
     if isinstance(exc, ValueError):
         return "Document processing rejected the input. Check its format and contents."
     return f"{type(exc).__name__}: processing failed. Check the source and service configuration."

@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections import Counter
 from collections.abc import Iterator, Sequence
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -37,6 +38,7 @@ from seismobrain_core.grounded_prompt import (
     EvidencePromptBlock,
     build_grounded_prompt,
 )
+from seismobrain_core.grounding_balanced import GroundingMode
 from seismobrain_core.query_rewrite import guarded_rewrite
 
 router = APIRouter(prefix="/api/v1", tags=["conversations"])
@@ -62,7 +64,7 @@ class RenameBody(BaseModel):
 class MessageBody(BaseModel):
     content: str = Field(min_length=1)
     mode: str = "standard"
-    grounding_mode: str = "balanced"
+    grounding_mode: Literal["balanced", "strict"] = "balanced"
     scope: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -236,6 +238,7 @@ def post_message(
             question=resolved_question,
             collection_ids=collection_ids,
             history_summary=history_summary,
+            mode=GroundingMode(body.grounding_mode),
         )
         latency_ms = (time.monotonic() - started_at) * 1000
         container.analytics.record_usage(route=result.route.value, workspace_id=conv.workspace_id)
@@ -418,6 +421,9 @@ def post_message(
                 },
             )
 
+        removed = result.grounding.removed if result.grounding is not None else 0
+        supported = sum(1 for part in answer_parts if part["support"] == "supported")
+        pre_labels = result.support.pre_verification if result.support is not None else ()
         assistant = MessageRecord(
             id=msg_id,
             conversation_id=conversation_id,
@@ -427,8 +433,8 @@ def post_message(
             route=result.route.value,
             answer=answer_parts,
             citations=citations_out,
-            grounding_summary_pre={"supported": len(answer_parts)},
-            grounding_summary_final={"supported": len(answer_parts)},
+            grounding_summary_pre=dict(Counter(pre_labels)),
+            grounding_summary_final={"supported": supported, "removed": removed},
             generation_record=generation_record_as_dict(gen_record),
             evidence_snapshot_uris=dict(snapshot_uris),
         )
@@ -441,8 +447,9 @@ def post_message(
             "citations": assistant.citations,
             "grounding": {
                 "mode": body.grounding_mode,
-                "supported": len(answer_parts),
-                "removed": 0,
+                "supported": supported,
+                "removed": removed,
+                "banner": result.grounding.banner if result.grounding is not None else None,
             },
             "generation_record": assistant.generation_record,
             "status": "final",

@@ -74,16 +74,6 @@ def extract_structured_document(filename: str, data: bytes) -> ExtractedDocument
             ParsedSection(SectionInput(section_id="s1", heading_path=(), paragraphs=(text,)))
         ] if text.strip() else []
         title, version = stem, "decode"
-    if not sections:
-        sections = [
-            ParsedSection(
-                SectionInput(
-                    section_id="s1",
-                    heading_path=(),
-                    paragraphs=(f"({filename} has no extractable text)",),
-                )
-            )
-        ]
     return ExtractedDocument(title=title, sections=sections, parser_version=version)
 
 

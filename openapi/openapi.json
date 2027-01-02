@@ -4698,6 +4698,10 @@
           },
           "grounding_mode": {
             "type": "string",
+            "enum": [
+              "balanced",
+              "strict"
+            ],
             "title": "Grounding Mode",
             "default": "balanced"
           },

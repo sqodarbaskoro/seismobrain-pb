@@ -99,6 +99,23 @@ def rerank(query: str, documents: list[str]) -> list[int]:
     return [idx for idx, _ in scored]
 
 
+_NEGATION = re.compile(r"\b(not|no|never|without|cannot|neither|nor)\b|n't\b", re.IGNORECASE)
+
+
+def negation_differs(claim: str, evidence: str) -> bool:
+    """Stand-in while no entailment model is loaded: is the claim negated when the
+    closest evidence sentence is not, or the reverse?"""
+    tokens = set(re.findall(r"[a-z0-9]+", claim.lower())) - _STOPWORDS
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+|\n", evidence) if s.strip()]
+    if not tokens or not sentences:
+        return False
+    closest = max(
+        sentences,
+        key=lambda s: len(tokens & set(re.findall(r"[a-z0-9]+", s.lower()))),
+    )
+    return bool(_NEGATION.search(claim)) != bool(_NEGATION.search(closest))
+
+
 def verify_claim(claim: str, evidence: str) -> str:
     claim_l = claim.lower().strip()
     evidence_l = evidence.lower()

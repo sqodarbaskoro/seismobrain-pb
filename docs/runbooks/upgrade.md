@@ -19,7 +19,8 @@ Stops on failure with rollback instructions.
   document is done, its old chunks keep serving search.
 - **Embeddings.** Chunks without a vector for the current embedding model are embedded
   once the models load. Changing `SB_MODELS_EMBED_MODEL` triggers the same.
-- **Models.** If `data/models` is empty, the models are downloaded (~150 MB) unless
+- **Models.** If `data/models` is empty, the models are downloaded (~480 MB; ~330 MB more for installs that
+  already have the retrieval models) unless
   `AIR_GAPPED=true`; run `npm run models:download` beforehand to avoid the wait. Until
   they load, `GET /ready` reports `"retrieval": "keyword_only"`.
 

@@ -1737,8 +1737,9 @@ export interface components {
             /**
              * Grounding Mode
              * @default balanced
+             * @enum {string}
              */
-            grounding_mode: string;
+            grounding_mode: "balanced" | "strict";
             /** Scope */
             scope?: {
                 [key: string]: unknown;

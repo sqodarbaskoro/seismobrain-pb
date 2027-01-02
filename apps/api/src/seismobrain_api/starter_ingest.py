@@ -28,7 +28,11 @@ from seismobrain_core.chunking import (
     DEFAULT_CHILD_MAX_TOKENS,
     chunk_document,
 )
-from seismobrain_core.job_execution import ingestion_publication, ingestion_stage
+from seismobrain_core.job_execution import (
+    NoExtractableText,
+    ingestion_publication,
+    ingestion_stage,
+)
 from seismobrain_ingest.jobs import INGEST_JOB_NAME
 from seismobrain_ingest.page_mapping import PageText, map_chunk_to_page
 from seismobrain_ingest.parsers_p0 import extract_pdf_page_texts
@@ -154,6 +158,12 @@ def make_ingest_handler(container: AppContainer) -> Callable[[Mapping[str, objec
                 pages=pages,
             )
             counts["chunks"] = len(hits)
+            if not hits:
+                if payload.get("reindex"):
+                    # Drop anything an older parser scraped out of this file.
+                    with ingestion_publication():
+                        container.search_index.replace_document(document_id, [])
+                raise NoExtractableText(document_id)
 
         with ingestion_stage("INDEXED") as counts:
             with ingestion_publication():

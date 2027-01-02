@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 # v2: chunks carry parser-native page ranges, table chunks are grouped by token
 # budget as well as row count, and the contextual header omits an unknown revision.
 # v3: child chunks up to 100 words (was 50).
-CHUNKER_VERSION = "chunker-v3"
+CHUNKER_VERSION = "chunker-v4"
 
 # Child chunk budget in whitespace words (the unit `whitespace_token_count` counts).
 # 100 measured best on eval/results/starter-retrieval-v1.md (chunk-size sweep):
