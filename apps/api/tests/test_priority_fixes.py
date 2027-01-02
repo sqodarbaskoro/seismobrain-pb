@@ -1,6 +1,6 @@
 """
 File: test_priority_fixes.py
-Description: Regressions for air-gap egress, header login, strict mode, Gemini key
+Description: Regressions for air-gap egress, header login, strict mode, Gemini, failover
 Author: Sri Yanto Qodarbaskoro
 Contact: sqodarbaskoro@gmail.com
 LinkedIn: https://www.linkedin.com/in/sqodarbaskoro/
@@ -22,10 +22,13 @@ import pytest
 from chat_fixtures import seed_grounded_chat
 from fastapi.testclient import TestClient
 
+from seismobrain_adapters.llm.strategies import GeminiProvider
 from seismobrain_adapters.llm.transport import RecordingTransport
 from seismobrain_api.auth import deps
 from seismobrain_api.container import AppContainer
+from seismobrain_api.provider_test import is_private_url
 from seismobrain_api.starter import build_starter_app
+from seismobrain_core.ports.llm_provider import LLMMessage
 
 _ORIGINAL_ANONYMOUS = deps._principal_without_token
 ADMIN = {"X-System-Role": "system_admin", "X-User-Id": "alice"}
@@ -195,3 +198,88 @@ def test_gemini_key_is_sent_in_a_header_and_never_echoed(
     assert result["ok"] is False
     assert "secret-key-123" not in result["error"] + transport.url
     assert transport.headers["x-goog-api-key"] == "secret-key-123"
+
+
+# Failover, air-gap addresses and keyless local servers
+
+
+class _LocalDown(RecordingTransport):
+    def post_json(
+        self, url: str, *, headers: dict[str, str], body: dict[str, Any]
+    ) -> dict[str, Any]:
+        result = super().post_json(url, headers=headers, body=body)
+        if url.startswith("http://127.0.0.1"):
+            raise RuntimeError("local down")
+        return result
+
+
+def test_a_failing_local_provider_never_falls_over_to_an_external_one(
+    app_container: tuple[Any, AppContainer],
+) -> None:
+    app, container = app_container
+    seed_grounded_chat(container)  # the older, external provider
+    _add_provider(container, "ollama_vllm", "http://127.0.0.1:11434/v1", "local")
+    transport = _LocalDown(response={"choices": [{"message": {"content": "x [E1]."}}]})
+    container.llm_transport = transport
+    client = TestClient(app)
+
+    # Repeated: a later request may find the local provider's circuit open.
+    for _ in range(3):
+        assert _ask(client)["final"][0]["refusal"]["type"] == "provider_error"
+
+    assert transport.calls
+    assert all(c["url"].startswith("http://127.0.0.1") for c in transport.calls)
+
+
+@pytest.mark.parametrize(
+    ("url", "private"),
+    [
+        ("http://127.0.0.1:11434/v1", True),
+        ("http://[::1]:8000/v1", True),
+        ("http://10.1.2.3/v1", True),
+        ("http://192.168.1.20/v1", True),
+        ("https://8.8.8.8/v1", False),
+        ("http://169.254.169.254/v1", False),
+        ("http://0.0.0.0/v1", False),
+        ("http://[::ffff:8.8.8.8]/v1", False),
+        ("http://no-such-host.invalid/v1", False),
+    ],
+)
+def test_air_gap_checks_the_address_not_just_the_label(url: str, private: bool) -> None:
+    assert is_private_url(url) is private
+
+
+@pytest.mark.parametrize(("locality", "status"), [("local", 201), ("external", 422)])
+def test_only_a_local_provider_may_omit_the_api_key(
+    app_container: tuple[Any, AppContainer], locality: str, status: int
+) -> None:
+    app, container = app_container
+    transport = _reply("pong")
+    container.llm_transport = transport
+    client = TestClient(app)
+    body = {
+        "kind": "openai_compatible",
+        "name": "n",
+        "base_url": "http://127.0.0.1:8000/v1",
+        "models": ["m"],
+        "locality": locality,
+    }
+
+    response = client.post("/admin/providers", headers=ADMIN, json=body)
+
+    assert response.status_code == status
+    if status == 201:
+        client.post(f"/admin/providers/{response.json()['id']}/test", headers=ADMIN)
+        assert transport.calls[0]["headers"]["Authorization"] == "Bearer local"
+
+
+def test_gemini_sends_the_system_prompt_as_an_instruction() -> None:
+    transport = RecordingTransport(response={})
+    GeminiProvider(base_url="https://g.example", api_key="k", transport=transport).complete(
+        [LLMMessage(role="system", content="rules"), LLMMessage(role="user", content="q")],
+        model_id="m",
+    )
+
+    body = transport.calls[0]["body"]
+    assert body["systemInstruction"] == {"parts": [{"text": "rules"}]}
+    assert body["contents"] == [{"role": "user", "parts": [{"text": "q"}]}]

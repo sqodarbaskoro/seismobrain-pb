@@ -53,9 +53,10 @@ _ProviderStrategy = OpenAICompatibleProvider | AnthropicProvider | GeminiProvide
 
 def _provider_candidates(
     container: AppContainer,
-) -> list[tuple[_ProviderStrategy, str, str]]:
+) -> list[tuple[_ProviderStrategy, str, str, bool]]:
     """Newest providers first so a later working config beats an earlier dead one.
-    The third element is the provider's circuit-breaker key."""
+    The third element is the provider's circuit-breaker key, the fourth whether it is
+    declared local."""
     records = [
         p
         for p in container.admin_catalog.list_providers()
@@ -64,7 +65,7 @@ def _provider_candidates(
         and p.base_url
         and allowed_by_air_gap(p, air_gapped=container.settings.air_gapped)
     ]
-    candidates: list[tuple[_ProviderStrategy, str, str]] = []
+    candidates: list[tuple[_ProviderStrategy, str, str, bool]] = []
     for record in reversed(records):
         api_key = (
             EnvelopeCipher(
@@ -79,7 +80,14 @@ def _provider_candidates(
             api_key=api_key,
             transport=container.llm_transport,
         )
-        candidates.append((strategy, record.models[0], f"{record.id}:{record.models[0]}"))
+        candidates.append(
+            (
+                strategy,
+                record.models[0],
+                f"{record.id}:{record.models[0]}",
+                record.locality == "local",
+            )
+        )
     return candidates
 
 
@@ -160,7 +168,12 @@ def run_conversation_doc_qa(
         seed: int,
     ) -> LLMCompletion:
         last_error: Exception | None = None
-        for strategy, model_id, breaker_key in candidates:
+        tried_local = False
+        for strategy, model_id, breaker_key, is_local in candidates:
+            # A failing local provider must not send the evidence to an external one.
+            if tried_local and not is_local:
+                continue
+            tried_local = tried_local or is_local
             # One backoff retry on rate limits / transient upstream errors; a provider
             # that keeps failing is skipped (circuit open) instead of timing out again.
             breaker = container.llm_breakers.get(breaker_key)

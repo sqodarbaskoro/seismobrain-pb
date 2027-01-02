@@ -127,7 +127,12 @@ class NliChecker:
             return False
         import numpy as np
 
-        encoded = self._tokenizer.encode_batch([(unit, claim) for unit in units])
+        # Only the whole passage and the closest sentence are scored: an unrelated row
+        # or sentence ("M12: 40 Nm") says nothing about a claim about M16, and every
+        # extra pair costs CPU time. The whole passage stays because a contradiction
+        # can depend on an earlier sentence ("It must not be closed").
+        picked = sorted({0, closest(claim, units)})
+        encoded = self._tokenizer.encode_batch([(units[i], claim) for i in picked])
         columns = {
             "input_ids": [e.ids for e in encoded],
             "attention_mask": [e.attention_mask for e in encoded],
@@ -140,7 +145,7 @@ class NliChecker:
         logits = self._session.run(None, feed)[0]
         exp = np.exp(logits - logits.max(axis=1, keepdims=True))
         probs = exp / exp.sum(axis=1, keepdims=True)
-        # Only the whole passage and the closest sentence may contradict: an unrelated
-        # row or sentence ("M12: 40 Nm") says nothing against a claim about M16.
-        against = max(probs[0, _CONTRADICTION], probs[closest(claim, units), _CONTRADICTION])
-        return bool(against >= _THRESHOLD and probs[:, _ENTAILMENT].max() < _THRESHOLD)
+        return bool(
+            probs[:, _CONTRADICTION].max() >= _THRESHOLD
+            and probs[:, _ENTAILMENT].max() < _THRESHOLD
+        )

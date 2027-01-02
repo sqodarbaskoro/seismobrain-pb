@@ -27,7 +27,7 @@ Built by [Sri Yanto Qodarbaskoro](https://www.linkedin.com/in/sqodarbaskoro/) at
 ## What SeismoBrain provides
 
 - **Evidence-grounded answers:** The language model references evidence IDs. The server converts those IDs into document, section, and page citations.
-- **Sentence-level verification:** Every generated sentence is checked against its cited evidence. Balanced mode labels weak sentences; strict mode (`"grounding_mode": "strict"` in the chat API; no UI control yet) keeps only supported ones. The checks can miss errors and can reject correct paraphrases.
+- **Sentence-level verification:** Every generated sentence is checked against its cited evidence. Balanced mode labels weak sentences; strict mode (`"grounding_mode": "strict"` in the chat API; no UI control yet) keeps only supported ones. The checks can miss errors, including swapped roles or directions ("from A to B" stated as "from B to A"), and can reject correct paraphrases. A failing local LLM provider is never replaced by an external one.
 - **Typed refusals:** The API distinguishes `no_evidence`, `insufficient_evidence`, `out_of_scope`, `policy_blocked`, and `provider_error` results.
 - **Authorization-aware retrieval:** Every retrieval request is limited to the collections the user may read before anything is scored, and fails closed when no collection is readable.
 - **Hybrid search:** Keyword search (exact terms, error codes, part numbers) and semantic search (questions phrased differently from the documents) are fused, then a cross-encoder reranks the candidates. Both run on CPU without a GPU or PyTorch.
@@ -255,7 +255,7 @@ Run each `node -e ...` command separately and copy its output into `JWT_SECRET` 
 | `CHAT_RATE_LIMIT_PER_MIN` | `30` | Chat requests allowed per minute |
 | `UPLOAD_RATE_LIMIT_PER_HOUR` | `60` | Upload requests allowed per hour |
 | `UPLOAD_MAX_BYTES` | `209715200` | Maximum upload size, equal to 200 MiB |
-| `AIR_GAPPED` | `false` | Chat and provider tests call only Ollama / vLLM providers marked local; models are loaded only from the local cache. It is not a network firewall |
+| `AIR_GAPPED` | `false` | Chat and provider tests call only Ollama / vLLM providers marked local whose address is loopback or private; models are loaded only from the local cache. It is not a network firewall |
 | `SB_MODELS_BACKEND` | `fastembed` | `fastembed` for real embeddings and reranking, `deterministic` for offline tests (keyword-only retrieval) |
 | `SB_MODELS_NLI_MODEL` | `cross-encoder/nli-MiniLM2-L6-H768` | Contradiction check model; empty disables it. Other models must use the same label order and ONNX layout |
 | `SB_MODELS_EMBED_MODEL` | `BAAI/bge-small-en-v1.5` | Any fastembed text-embedding model; changing it re-embeds existing chunks at startup |

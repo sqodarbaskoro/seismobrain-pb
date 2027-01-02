@@ -7,11 +7,14 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed (breaking)
 - `X-User-Id` / `X-System-Role` headers no longer identify a caller. Every request needs a Bearer token or API key.
 - Strict grounding releases only `supported` sentences.
+- A failing local LLM provider no longer fails over to an external provider; the request returns a provider error.
+- `AIR_GAPPED=true` also requires a provider's address to resolve to loopback or private addresses.
 - A new contradiction model (~330 MB) is downloaded with the others. Air-gapped hosts need it copied into `data/models`.
 - `chunker-v4`: existing documents are re-ingested once at startup, which removes PDF internals indexed from scanned files.
 
 ### Security
 - `AIR_GAPPED=true` now stops chat and provider tests from calling external providers.
+- Evidence, history and questions can no longer close the prompt's delimiter tags.
 - The Gemini API key is sent in a header instead of the URL, and is redacted from provider test errors.
 - Requests with an unexpected `Host` header are rejected (DNS rebinding). If you reach the service by another name or LAN address, set `PUBLIC_URL` or `ALLOWED_HOSTS`.
 - Posting and promoting feedback now require login.
@@ -20,6 +23,10 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 - The chat API applies `grounding_mode` and reports real `supported` / `removed` counts.
 - Claims with wrong numbers or units, or that contradict their evidence, are no longer labelled supported.
+- Removing evidence tags no longer leaves a space before punctuation, which made the contradiction model reject accurate sentences.
+- The contradiction model scores only the passage and its closest sentence, which is much faster on CPU.
+- Gemini receives the system prompt as `systemInstruction`.
+- A local provider can be added without an API key.
 - A PDF without a text layer fails ingestion with an OCR message instead of indexing its internal structure.
 - The audit log, search, export, resource and traffic routes accept login tokens.
 

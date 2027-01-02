@@ -1778,7 +1778,10 @@ export interface components {
             base_url: string;
             /** Models */
             models: string[];
-            /** Api Key */
+            /**
+             * Api Key
+             * @default
+             */
             api_key: string;
             /**
              * Locality

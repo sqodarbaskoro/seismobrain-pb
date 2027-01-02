@@ -13,6 +13,10 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+import ipaddress
+import socket
+from urllib.parse import urlsplit
+
 from seismobrain_adapters.llm.strategies import (
     AnthropicProvider,
     GeminiProvider,
@@ -24,11 +28,32 @@ from seismobrain_api.admin_catalog import ProviderRecord
 from seismobrain_core.egress_policy import EgressPolicy, decide_egress
 from seismobrain_core.ports.llm_provider import LLMMessage, LLMProviderKind
 
-AIR_GAPPED_BLOCKED = "AIR_GAPPED is on: only local Ollama / vLLM providers can be called"
+AIR_GAPPED_BLOCKED = (
+    "AIR_GAPPED is on: only Ollama / vLLM providers marked local, on a loopback or "
+    "private network address, can be called"
+)
+
+
+def is_private_url(url: str) -> bool:
+    """True when every address the URL's host resolves to is loopback or private.
+    Fails closed when the host cannot be resolved."""
+    try:
+        host = urlsplit(url).hostname
+        if not host:
+            return False
+        found = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(str(item[4][0]).split("%")[0]) for item in found]
+    except (OSError, ValueError):
+        return False
+    return bool(addresses) and all(
+        not (a.is_global or a.is_link_local or a.is_unspecified or a.is_multicast)
+        for a in addresses
+    )
 
 
 def allowed_by_air_gap(record: ProviderRecord, *, air_gapped: bool) -> bool:
-    """Under AIR_GAPPED a provider must be a local kind and declared local."""
+    """Under AIR_GAPPED a provider must be a local kind, declared local, and its
+    address must be a private one."""
     if not air_gapped:
         return True
     decision = decide_egress(
@@ -37,7 +62,11 @@ def allowed_by_air_gap(record: ProviderRecord, *, air_gapped: bool) -> bool:
         model_id=record.models[0],
         air_gapped=True,
     )
-    return decision.allowed and record.locality == "local"
+    return (
+        decision.allowed
+        and record.locality == "local"
+        and is_private_url(record.base_url)
+    )
 
 
 def build_strategy(
@@ -48,8 +77,9 @@ def build_strategy(
     transport: JsonHttpTransport,
 ) -> OpenAICompatibleProvider | AnthropicProvider | GeminiProvider:
     if kind == LLMProviderKind.OPENAI_COMPATIBLE.value:
+        # Local servers need no key, but an empty "Bearer " header is invalid.
         return OpenAICompatibleProvider(
-            base_url=base_url, api_key=api_key, transport=transport
+            base_url=base_url, api_key=api_key or "local", transport=transport
         )
     if kind == LLMProviderKind.ANTHROPIC.value:
         return AnthropicProvider(

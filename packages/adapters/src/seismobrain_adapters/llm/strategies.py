@@ -155,12 +155,15 @@ class GeminiProvider:
         seed: int | None = 42,
         max_tokens: int = 1024,
     ) -> LLMCompletion:
-        contents = []
-        for msg in messages:
-            role = "user" if msg.role == "user" else "model"
-            if msg.role == "system":
-                role = "user"
-            contents.append({"role": role, "parts": [{"text": msg.content}]})
+        system = "\n".join(m.content for m in messages if m.role == "system")
+        contents = [
+            {
+                "role": "user" if msg.role == "user" else "model",
+                "parts": [{"text": msg.content}],
+            }
+            for msg in messages
+            if msg.role != "system"
+        ]
         body: dict[str, Any] = {
             "contents": contents,
             "generationConfig": {
@@ -170,6 +173,8 @@ class GeminiProvider:
         }
         if seed is not None:
             body["generationConfig"]["seed"] = seed
+        if system:
+            body["systemInstruction"] = {"parts": [{"text": system}]}
         # The key goes in a header: URLs end up in error messages and logs.
         data = self._transport.post_json(
             f"{self._base_url}/v1beta/models/{model_id}:generateContent",

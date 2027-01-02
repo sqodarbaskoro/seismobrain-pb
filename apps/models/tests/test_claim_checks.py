@@ -65,6 +65,25 @@ def test_without_the_model_a_flipped_negation_is_not_supported() -> None:
     assert _label("The pump must run dry.", "The pump must not run dry.") == "partial"
 
 
+class _Records(DeterministicBackend):
+    claim = ""
+
+    def contradicts(self, claim: str, evidence: str) -> bool | None:
+        self.claim = claim
+        return False
+
+
+def test_removing_a_tag_leaves_no_space_before_the_punctuation() -> None:
+    backend = _Records()
+    (result,) = verify_sentences(
+        [ValidatedSentence(text="The interval is 500 hours [E1] [E2].", evidence_ids=("E1", "E2"))],
+        evidence_text={"E1": "The interval is 500 hours.", "E2": "Check the oil."},
+        gateway=InProcessModelGateway(backend=backend),
+    )
+    assert backend.claim == "The interval is 500 hours."
+    assert result.text == "The interval is 500 hours [E1] [E2]."
+
+
 class _Contradicts(DeterministicBackend):
     def contradicts(self, claim: str, evidence: str) -> bool | None:
         return True
@@ -93,3 +112,13 @@ def test_real_model_separates_contradictions_from_paraphrases() -> None:
     ]
     assert all(checker.contradicts(c, e) for c, e in contradicted)
     assert not any(checker.contradicts(c, e) for c, e in faithful)
+    # A verbatim sentence among many, and a contradiction that needs the sentence before.
+    chunk = (
+        "The maintenance interval is 500 hours. Check the oil level before each start. "
+        "Record all readings in the logbook. Wear eye protection when bleeding the line."
+    )
+    assert not checker.contradicts("The maintenance interval is 500 hours.", chunk)
+    assert checker.contradicts(
+        "The relief valve must be closed during operation.",
+        "The relief valve is fitted on line two. It must not be closed during operation.",
+    )
