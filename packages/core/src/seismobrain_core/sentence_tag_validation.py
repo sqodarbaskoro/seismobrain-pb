@@ -21,6 +21,8 @@ from seismobrain_core.evidence_tag_lint import lint_evidence_tags
 
 _ETAG = re.compile(r"\[E(\d+)\]")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+# "40 Nm. [E1]." cites the sentence before the tag, so the tag belongs inside it.
+_TRAILING_TAGS = re.compile(r"([.!?])((?:\s*\[E\d+\])+)[.!?]*")
 
 RepairFn = Callable[[str], str]
 
@@ -39,6 +41,7 @@ class ValidationResult:
 
 
 def segment_sentences(text: str) -> list[str]:
+    text = _TRAILING_TAGS.sub(lambda m: f" {m[2].strip()}{m[1]}", text)
     return [s.strip() for s in _SENTENCE_END.split(text.strip()) if s.strip()]
 
 

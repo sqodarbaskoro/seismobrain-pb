@@ -53,6 +53,7 @@ const REFUSAL_HINTS: Record<string, string> = {
   no_evidence: "Nothing in the current scope addresses this. Try widening the collection scope or uploading the relevant document.",
   insufficient_evidence: "The retrieved evidence doesn't fully support an answer. Try rephrasing the question or narrowing it.",
   unsupported: "The system could not verify a grounded answer for this question.",
+  interrupted: "Send the question again to get an answer.",
 };
 
 function RefusalCallout({ type, message }: { type: string; message: string }) {
@@ -305,7 +306,9 @@ export function ChatPage() {
         headers: token ? { Authorization: `Bearer ${token}` } : undefined,
         body: JSON.stringify({
           content: q,
-          scope: { collections: selectedCollectionIds },
+          // An empty list means "search nothing", so leave it out when there is
+          // nothing to pick from (no collections, or not loaded yet).
+          scope: availableCollections.length ? { collections: selectedCollectionIds } : {},
         }),
       });
       if (!res.ok || !res.body) {

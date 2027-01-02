@@ -192,11 +192,9 @@ def run_doc_qa(
         )
 
     allowed = [eid for eid, _ in ctx.blocks]
-    validated = validate_and_repair(
-        completion.text,
-        allowed_evidence_ids=allowed,
-        repair=lambda t: t if "[E" in t else (t.rstrip(". ") + " [E1]."),
-    )
+    # No repair: a citation the model did not write must not be invented for it.
+    # Uncited sentences are labelled no_citation (dropped in strict mode).
+    validated = validate_and_repair(completion.text, allowed_evidence_ids=allowed)
     evidence_map = {eid: item.text for eid, item in ctx.blocks}
     verified: list[VerifiedSentence] = verify_sentences(
         validated.sentences, evidence_text=evidence_map, gateway=gateway

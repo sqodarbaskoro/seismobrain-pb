@@ -13,7 +13,10 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+import pytest
+
 from seismobrain_core.sentence_tag_validation import (
+    segment_sentences,
     strip_unknown_tags,
     validate_and_repair,
 )
@@ -32,3 +35,19 @@ def test_strips_unknown_tags_and_repairs_once() -> None:
     assert result.repaired is True
     assert result.ok
     assert result.sentences[0].evidence_ids == ("E1",)
+
+
+@pytest.mark.parametrize(
+    ("answer", "sentences"),
+    [
+        ("Torque is 40 Nm. [E1].", ["Torque is 40 Nm [E1]."]),
+        ("Torque is 40 Nm. [E1]", ["Torque is 40 Nm [E1]."]),
+        ("Is it 40 Nm? [E1][E2]", ["Is it 40 Nm [E1][E2]?"]),
+        ("Torque is 40 Nm. [E1] Grease it [E2].", ["Torque is 40 Nm [E1].", "Grease it [E2]."]),
+        ("Torque is 40 Nm [E1]. Grease it.", ["Torque is 40 Nm [E1].", "Grease it."]),
+    ],
+)
+def test_a_tag_after_the_full_stop_cites_the_sentence_before(
+    answer: str, sentences: list[str]
+) -> None:
+    assert segment_sentences(answer) == sentences

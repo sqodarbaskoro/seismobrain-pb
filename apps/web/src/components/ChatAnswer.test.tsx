@@ -75,7 +75,7 @@ describe("ChatAnswer", () => {
     expect(badges[1]).toHaveClass("sr-only");
     expect(badges[1]).toHaveTextContent("partial");
     expect(screen.getByTestId("grounding-note")).toHaveTextContent(
-      "One claim is only partly supported by the sources.",
+      "One claim is not fully supported by the sources.",
     );
   });
 

@@ -69,6 +69,9 @@ def verify_sentences(
         )
         if label not in SUPPORT_LABELS or not check_numeric_consistency(claim, body).ok:
             label = "unsupported"
+        # A bare tag or punctuation makes no claim, so nothing supports it.
+        if not re.search(r"\w", claim):
+            label = "no_citation"
         out.append(
             VerifiedSentence(
                 text=sentence.text, evidence_ids=sentence.evidence_ids, label=label
