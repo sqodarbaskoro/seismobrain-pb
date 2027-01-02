@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Literal, cast
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from pydantic import AnyHttpUrl, BaseModel, Field
+from pydantic import AnyHttpUrl, BaseModel, Field, model_validator
 
 from seismobrain_api.admin_catalog import ProviderRecord
 from seismobrain_api.auth.deps import require_admin
@@ -41,8 +41,15 @@ class ProviderBody(BaseModel):
     name: str = Field(min_length=1)
     base_url: AnyHttpUrl
     models: list[str] = Field(min_length=1)
-    api_key: str = Field(min_length=1)
+    api_key: str = ""
     locality: Locality = "external"
+
+    @model_validator(mode="after")
+    def _external_needs_a_key(self) -> ProviderBody:
+        self.api_key = self.api_key.strip()
+        if not self.api_key and self.locality != "local":
+            raise ValueError("api_key is required unless locality is local")
+        return self
 
 
 class ProviderUpdateBody(BaseModel):

@@ -13,6 +13,7 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -57,10 +58,10 @@ def verify_sentences(
         joined = "\n".join(
             evidence_text[eid] for eid in sentence.evidence_ids if eid in evidence_text
         )
-        claim = sentence.text
-        for eid in sentence.evidence_ids:
-            claim = claim.replace(f"[{eid}]", "")
-        label = gateway.verify(claim.strip(), joined, model_id=model_id)
+        # The space before a tag goes with it: "500 hours ." reads as a different
+        # sentence to the entailment model than "500 hours.".
+        claim = re.sub(r"\s*\[E\d+\]", "", sentence.text).strip()
+        label = gateway.verify(claim, joined, model_id=model_id)
         # The contextual header ("Document: ... | Section: 3.2") is not evidence for
         # a quantity.
         body = "\n".join(

@@ -4796,8 +4796,8 @@
           },
           "api_key": {
             "type": "string",
-            "minLength": 1,
-            "title": "Api Key"
+            "title": "Api Key",
+            "default": ""
           },
           "locality": {
             "type": "string",
@@ -4814,8 +4814,7 @@
           "kind",
           "name",
           "base_url",
-          "models",
-          "api_key"
+          "models"
         ],
         "title": "ProviderBody"
       },

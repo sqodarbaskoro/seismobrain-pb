@@ -13,6 +13,7 @@ Copyright: © 2026 Sri Yanto Qodarbaskoro
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -57,6 +58,20 @@ class GroundedPrompt:
     system_prompt_version: str = SYSTEM_PROMPT_VERSION
 
 
+# Anything that reads as one of the prompt's own delimiters, opening or closing.
+_DELIMITER = re.compile(r"<(?=\s*/?\s*(?:e|evidence|question|history_summary)\b)", re.I)
+
+
+def _neutralize(text: str) -> str:
+    """Stop untrusted text from closing its block. Only delimiter look-alikes change,
+    so values such as "< 5 bar" reach the model exactly as written."""
+    return _DELIMITER.sub("&lt;", text)
+
+
+def _attr(value: str) -> str:
+    return _neutralize(value).replace('"', "&quot;")
+
+
 def build_grounded_prompt(
     *,
     question: str,
@@ -66,7 +81,7 @@ def build_grounded_prompt(
     """Build Appendix B prompt; evidence is delimited untrusted data."""
     lines = [
         "<history_summary>",
-        history_summary or "",
+        _neutralize(history_summary),
         "</history_summary>",
         "",
         "<evidence>",
@@ -80,15 +95,15 @@ def build_grounded_prompt(
             f'method="{block.method}"',
         ]
         if block.doc_title:
-            attrs.append(f'doc="{block.doc_title}"')
+            attrs.append(f'doc="{_attr(block.doc_title)}"')
         if block.revision:
-            attrs.append(f'rev="{block.revision}"')
+            attrs.append(f'rev="{_attr(block.revision)}"')
         if block.section_path:
-            attrs.append(f'section="{block.section_path}"')
+            attrs.append(f'section="{_attr(block.section_path)}"')
         lines.append(f"<e {' '.join(attrs)}>")
-        lines.append(block.text)
+        lines.append(_neutralize(block.text))
         lines.append("</e>")
-    lines.extend(["</evidence>", "", "<question>", question, "</question>"])
+    lines.extend(["</evidence>", "", "<question>", _neutralize(question), "</question>"])
     user = "\n".join(lines)
     return GroundedPrompt(
         messages=(
