@@ -31,6 +31,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - An empty collection selection searches nothing instead of every readable collection.
 - Reconnecting after a stopped turn no longer returns the previous turn's answer.
 - Later prompts skip stop markers and superseded answers.
+- A citation tag written after the full stop stays with its sentence. Strict mode used to drop the claim and keep the bare tag.
 - Signing in as a non-admin opens chat, not the admin-only onboarding page.
 - The chat API applies `grounding_mode` and reports real `supported` / `removed` counts.
 - Claims with wrong numbers or units, or that contradict their evidence, are no longer labelled supported.
